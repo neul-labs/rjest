@@ -7,7 +7,7 @@
 [![CI](https://github.com/neul-labs/rjest/actions/workflows/ci.yml/badge.svg)](https://github.com/neul-labs/rjest/actions/workflows/ci.yml)
 [![Documentation](https://img.shields.io/badge/docs-neullabs.com-blue)](https://docs.neullabs.com/rjest)
 
-> **A blazing-fast, drop-in replacement for Jest.** Warm runs complete in ~14ms — **100x faster** than standard Jest. Zero configuration changes required.
+> **A blazing-fast, drop-in replacement for Jest.** With its daemon warm, rjest re-runs a 136-test TypeScript suite in ~150 ms — **about 95x faster** than a fresh Jest run on the same suite. Zero configuration changes required.
 
 **[Website](https://rjest.neullabs.com)** · **[Documentation](https://docs.neullabs.com/rjest)** · **[GitHub](https://github.com/neul-labs/rjest)**
 
@@ -56,10 +56,12 @@ npx rjest --machine
 
 | Metric | rjest | Jest | Speedup |
 | --- | --- | --- | --- |
-| Cold start | 1.9s | 1.4s | 0.7x |
-| **Warm run** | **~14ms** | 1.4s | **~100x** |
+| Cold start | 9.2s | 14.2s | 1.5x |
+| **Warm run** (daemon running) | **~150ms** | 14.2s | **~95x** |
 
-- **100x faster warm runs** — amortized config parsing, transform caching, and worker pooling
+Measured on the 136-test TypeScript fixture in `tests/fixtures/basic-ts` (see [BENCHMARK.md](BENCHMARK.md)). Jest timings are fresh `jest` runs, not `--watch` re-runs; a like-for-like comparison against `jest --watch` is tracked in [#3](https://github.com/neul-labs/rjest/issues/3).
+
+- **~95x faster warm runs than a fresh Jest run** — amortized config parsing, transform caching, and worker pooling
 - **Zero config** — reads `jest.config.js`, `jest.config.ts`, or `package.json` Jest settings automatically
 - **Drop-in replacement** — same CLI flags, test syntax, matchers, snapshots, and coverage
 - **Built for AI agents** — `--json` and `--machine` flags provide structured, parse-friendly output
@@ -121,7 +123,7 @@ npx rjest --testNamePattern="authentication" --json
 
 ### Why agents benefit
 
-- **14ms feedback loops** — warm runs return results in ~14 milliseconds instead of seconds, enabling rapid edit-test cycles
+- **Sub-second feedback loops** — warm runs return results in ~150 milliseconds instead of seconds, enabling rapid edit-test cycles
 - **Structured output** — `--json` and `--machine` flags provide parse-friendly results with file paths, test names, durations, and error details
 - **Selective execution** — run only relevant tests by name pattern or file path
 - **Session continuity** — the daemon maintains state across invocations, so agents don't pay cold-start costs repeatedly

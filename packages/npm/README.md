@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/neul-labs/rjest/actions/workflows/ci.yml/badge.svg)](https://github.com/neul-labs/rjest/actions/workflows/ci.yml)
 
-> **A blazing-fast, drop-in replacement for Jest.** Install via npm and run your tests in ~14ms on warm runs — 100x faster than standard Jest.
+> **A blazing-fast, drop-in replacement for Jest.** Install via npm and re-run your tests in ~150 ms with the daemon warm, versus ~14 s for a fresh Jest run on the same suite ([benchmark](https://github.com/neul-labs/rjest/blob/main/BENCHMARK.md)).
 
 **[Website](https://rjest.neullabs.com)** · **[Documentation](https://docs.neullabs.com/rjest)** · **[GitHub](https://github.com/neul-labs/rjest)**
 
@@ -12,7 +12,7 @@
 
 ## Why rjest?
 
-- **100x faster warm runs** — 14ms vs 1.4s on typical TypeScript projects
+- **~95x faster warm runs than a fresh Jest run** — ~150 ms vs ~14 s on a 136-test TypeScript suite
 - **Zero config** — reads `jest.config.js`, `jest.config.ts`, or `package.json` Jest settings automatically
 - **Drop-in replacement** — same CLI flags, test syntax, matchers, and snapshot format
 - **Built for AI agents** — structured JSON and `--machine` output for fast feedback loops
@@ -96,8 +96,10 @@ See the [compatibility matrix](https://github.com/neul-labs/rjest/blob/main/docs
 
 | Metric | rjest | Jest | Speedup |
 | --- | --- | --- | --- |
-| Cold start | 1.9s | 1.4s | 0.7x |
-| Warm run | **14ms** | 1.4s | **100x** |
+| Cold start | 9.2s | 14.2s | 1.5x |
+| Warm run (daemon running) | **~150ms** | 14.2s | **~95x** |
+
+Measured on a 136-test TypeScript suite ([BENCHMARK.md](https://github.com/neul-labs/rjest/blob/main/BENCHMARK.md)). Jest timings are fresh `jest` runs, not `--watch` re-runs; a like-for-like comparison is tracked in [#3](https://github.com/neul-labs/rjest/issues/3).
 
 ## AI Agent Usage
 
