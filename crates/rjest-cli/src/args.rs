@@ -7,7 +7,7 @@ use rjest_protocol::{RunFlags, RunRequest};
     name = "jest",
     about = "Fast Jest-compatible test runner powered by rjest",
     version,
-    after_help = "For more information, see https://github.com/user/rjest"
+    after_help = "For more information, see https://github.com/neul-labs/rjest"
 )]
 pub struct Args {
     /// Test file patterns to run
@@ -120,5 +120,21 @@ impl Args {
             test_name_pattern: self.test_name_pattern.clone(),
             verbose: self.verbose,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn help_links_to_the_real_project() {
+        let help = Args::command().render_long_help().to_string();
+        assert!(!help.contains("github.com/user/"), "{help}");
+        assert!(
+            help.contains("https://github.com/neul-labs/rjest"),
+            "{help}"
+        );
     }
 }
