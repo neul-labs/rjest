@@ -137,4 +137,133 @@ mod tests {
             "{help}"
         );
     }
+
+    fn flags(argv: &[&str]) -> RunFlags {
+        let mut full = vec!["jest"];
+        full.extend_from_slice(argv);
+        Args::try_parse_from(full).unwrap().to_run_flags()
+    }
+
+    #[test]
+    fn no_flags_maps_to_defaults() {
+        let f = flags(&[]);
+        assert!(!f.run_in_band);
+        assert!(!f.watch);
+        assert!(!f.bail);
+        assert!(!f.json_output);
+        assert!(!f.machine_output);
+        assert_eq!(f.max_workers, None);
+        assert_eq!(f.config_path, None);
+        assert!(!f.only_changed);
+        assert!(f.find_related_tests.is_empty());
+        assert!(!f.update_snapshots);
+        assert!(!f.coverage);
+        assert_eq!(f.test_name_pattern, None);
+        assert!(!f.verbose);
+    }
+
+    #[test]
+    fn run_in_band() {
+        assert!(flags(&["--runInBand"]).run_in_band);
+        assert!(flags(&["-i"]).run_in_band);
+    }
+
+    #[test]
+    fn watch_and_watch_all_both_set_watch() {
+        assert!(flags(&["--watch"]).watch);
+        assert!(flags(&["--watchAll"]).watch);
+    }
+
+    #[test]
+    fn bail() {
+        assert!(flags(&["--bail"]).bail);
+        assert!(flags(&["-b"]).bail);
+    }
+
+    #[test]
+    fn json_and_machine_output() {
+        let f = flags(&["--json"]);
+        assert!(f.json_output);
+        assert!(!f.machine_output);
+
+        let f = flags(&["--machine"]);
+        assert!(f.machine_output);
+        assert!(!f.json_output);
+    }
+
+    #[test]
+    fn max_workers() {
+        assert_eq!(flags(&["--maxWorkers", "4"]).max_workers, Some(4));
+        assert_eq!(flags(&["-w", "2"]).max_workers, Some(2));
+    }
+
+    #[test]
+    fn config_path() {
+        assert_eq!(
+            flags(&["--config", "jest.config.js"])
+                .config_path
+                .as_deref(),
+            Some("jest.config.js")
+        );
+        assert_eq!(
+            flags(&["-c", "other.json"]).config_path.as_deref(),
+            Some("other.json")
+        );
+    }
+
+    #[test]
+    fn only_changed() {
+        assert!(flags(&["--onlyChanged"]).only_changed);
+        assert!(flags(&["-o"]).only_changed);
+    }
+
+    #[test]
+    fn find_related_tests_takes_several_files() {
+        assert_eq!(
+            flags(&["--findRelatedTests", "src/a.ts", "src/b.ts", "src/c.ts"]).find_related_tests,
+            vec!["src/a.ts", "src/b.ts", "src/c.ts"]
+        );
+    }
+
+    #[test]
+    fn update_snapshots() {
+        assert!(flags(&["--updateSnapshot"]).update_snapshots);
+        assert!(flags(&["-u"]).update_snapshots);
+    }
+
+    #[test]
+    fn coverage() {
+        assert!(flags(&["--coverage"]).coverage);
+    }
+
+    #[test]
+    fn test_name_pattern() {
+        assert_eq!(
+            flags(&["--testNamePattern", "adds numbers"])
+                .test_name_pattern
+                .as_deref(),
+            Some("adds numbers")
+        );
+        assert_eq!(
+            flags(&["-t", "^math"]).test_name_pattern.as_deref(),
+            Some("^math")
+        );
+    }
+
+    #[test]
+    fn verbose() {
+        assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn positional_patterns_go_to_the_request() {
+        let args = Args::try_parse_from(["jest", "src/math", "utils.test.ts", "--bail"]).unwrap();
+        let request = args.to_run_request().unwrap();
+        assert_eq!(request.patterns, vec!["src/math", "utils.test.ts"]);
+        assert!(request.flags.bail);
+        assert_eq!(
+            request.project_root,
+            std::env::current_dir().unwrap().to_string_lossy()
+        );
+    }
 }
