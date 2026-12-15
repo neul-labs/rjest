@@ -205,8 +205,8 @@ mod fallback {
         if args.watch_all {
             cmd.arg("--watchAll");
         }
-        if args.bail {
-            cmd.arg("--bail");
+        if let Some(bail) = args.bail {
+            cmd.arg(format!("--bail={}", bail));
         }
         if args.json {
             cmd.arg("--json");
@@ -261,6 +261,8 @@ mod tests {
             duration_ms: 0,
             test_results: vec![],
             snapshot_summary: None,
+            bailed: false,
+            num_not_run_suites: 0,
         }
     }
 

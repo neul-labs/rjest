@@ -93,14 +93,22 @@ rjest --runInBand
 rjest -i
 ```
 
-### `--bail`, `-b`
+### `--bail[=<n>]`, `-b`
 
-Exit immediately after the first test failure.
+Stop running tests once `n` test suites have failed (`n` defaults to 1). No new
+test files are started after that; files that are already running finish. The
+summary says the run stopped early and how many test files were not run, and the
+exit code is 1.
 
 ```bash
-rjest --bail
+rjest --bail      # stop after the first failed test suite
 rjest -b
+rjest --bail=3    # stop after 3 failed test suites
 ```
+
+When the flag is not given, the [`bail`](configuration.md#bail) value from the
+Jest config is used. `--bail=0` turns bailing off for this run. The value must
+be written with `=`, so a test path after `--bail` is not taken as the count.
 
 ### `--maxWorkers`, `-w`
 

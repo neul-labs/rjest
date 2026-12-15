@@ -55,7 +55,9 @@ pub struct JestConfig {
     pub test_timeout: u32,
     #[serde(default)]
     pub verbose: bool,
-    #[serde(default)]
+    /// Number of failed test suites after which the run stops (0 = never).
+    /// Jest also accepts `true` (same as 1) and `false` (same as 0).
+    #[serde(default, deserialize_with = "deserialize_bail")]
     pub bail: u32,
     pub max_workers: serde_json::Value,
     pub projects: Option<Vec<serde_json::Value>>,
@@ -73,6 +75,25 @@ pub struct JestConfig {
 
 fn default_timeout() -> u32 {
     5000
+}
+
+/// Accept Jest's `bail` as a boolean or a number of failed suites
+fn deserialize_bail<'de, D>(deserializer: D) -> std::result::Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Bail {
+        Flag(bool),
+        Count(u32),
+    }
+
+    Ok(match Option::<Bail>::deserialize(deserializer)? {
+        Some(Bail::Flag(true)) => 1,
+        Some(Bail::Flag(false)) | None => 0,
+        Some(Bail::Count(n)) => n,
+    })
 }
 
 impl JestConfig {
@@ -303,6 +324,33 @@ fn num_cpus() -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn config_with_bail(bail: &str) -> JestConfig {
+        let json = format!(
+            r#"{{
+                "rootDir": "/project", "roots": ["/project"], "testMatch": [],
+                "testPathIgnorePatterns": [], "moduleFileExtensions": ["js"],
+                "moduleDirectories": ["node_modules"], "transformIgnorePatterns": [],
+                "testEnvironment": "node", "coverageDirectory": "coverage",
+                "coveragePathIgnorePatterns": [], "coverageReporters": [],
+                "maxWorkers": "50%"{}
+            }}"#,
+            bail
+        );
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn bail_from_config_accepts_numbers_and_booleans() {
+        assert_eq!(config_with_bail("").bail, 0);
+        assert_eq!(config_with_bail(r#", "bail": null"#).bail, 0);
+        assert_eq!(config_with_bail(r#", "bail": 0"#).bail, 0);
+        assert_eq!(config_with_bail(r#", "bail": 3"#).bail, 3);
+        assert_eq!(config_with_bail(r#", "bail": true"#).bail, 1);
+        assert_eq!(config_with_bail(r#", "bail": false"#).bail, 0);
+    }
+
     #[test]
     fn test_glob_match() {
         // Simple patterns using shared rjest_util::glob_match

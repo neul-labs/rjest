@@ -140,7 +140,9 @@ module.exports = {
 
 #### `bail`
 
-Stop after first failure:
+Stop running tests after the first failed test suite (`true`), or after `n`
+failed test suites. Files that are already running finish; no new ones start.
+The `--bail` CLI flag overrides this value.
 
 ```javascript
 module.exports = {

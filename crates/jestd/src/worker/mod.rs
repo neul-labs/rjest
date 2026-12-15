@@ -3,15 +3,15 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 #[allow(unused_imports)]
 use tracing::{debug, info, warn};
 
 use crate::transform::TransformResult;
 use rjest_protocol::{WorkerHealth, WorkerState};
+
+mod scheduler;
 
 /// Maximum number of tests a worker can run before being recycled
 const MAX_TESTS_PER_WORKER: u64 = 1000;
@@ -90,27 +90,6 @@ pub struct TestError {
     pub message: String,
     pub stack: Option<String>,
     pub diff: Option<String>,
-}
-
-/// Job sent to a worker thread
-struct WorkerJob {
-    index: usize,
-    transform: Arc<TransformResult>,
-    config: Arc<WorkerConfig>,
-}
-
-/// Result from a worker thread
-struct WorkerResult {
-    index: usize,
-    result: Result<TestFileResult>,
-}
-
-/// State of a single test job in the worker pool
-#[derive(Debug)]
-enum JobState {
-    Pending,
-    Completed(TestFileResult),
-    Failed(String),
 }
 
 /// A single worker process running in its own thread
@@ -359,6 +338,12 @@ impl Drop for Worker {
     }
 }
 
+/// Whether a run should stop scheduling new test files: `bail` is the number of
+/// failed test suites to stop after, 0 means never stop early.
+pub(crate) fn bail_reached(bail: u32, failed_suites: u32) -> bool {
+    bail > 0 && failed_suites >= bail
+}
+
 /// Pool of worker processes with parallel execution support
 pub struct WorkerPool {
     /// Workers wrapped in `Arc<Mutex>` for thread-safe access
@@ -505,11 +490,16 @@ impl WorkerPool {
     }
 
     /// Run multiple test files in parallel across all workers
+    ///
+    /// Returns one entry per transform, in order. With `bail` greater than 0, no
+    /// new test file is started once `bail` files have failed (files that are
+    /// already running finish); files that were never started are `None`.
     pub fn run_tests(
         &mut self,
         transforms: &[TransformResult],
         config: &WorkerConfig,
-    ) -> Vec<Result<TestFileResult>> {
+        bail: u32,
+    ) -> Vec<Option<Result<TestFileResult>>> {
         if transforms.is_empty() {
             return vec![];
         }
@@ -517,13 +507,28 @@ impl WorkerPool {
         let num_tests = transforms.len();
         // Only use as many workers as we have tests to ensure consistent warmup
         let num_workers = self.workers.len().min(num_tests).max(1);
+        let mut failed: u32 = 0;
+        let mut should_stop = |result: &Result<TestFileResult>| {
+            if !matches!(result, Ok(r) if r.passed) {
+                failed += 1;
+            }
+            bail_reached(bail, failed)
+        };
 
         // For small number of tests, just run sequentially to avoid thread overhead
         if num_tests <= 1 || num_workers <= 1 {
-            return transforms
-                .iter()
-                .map(|t| self.run_test(t, config))
-                .collect();
+            let mut results = Vec::with_capacity(num_tests);
+            let mut stopped = false;
+            for transform in transforms {
+                if stopped {
+                    results.push(None);
+                    continue;
+                }
+                let result = self.run_test(transform, config);
+                stopped = should_stop(&result);
+                results.push(Some(result));
+            }
+            return results;
         }
 
         info!(
@@ -531,118 +536,20 @@ impl WorkerPool {
             num_tests, num_workers
         );
 
-        // Create channels for job distribution and result collection
-        let (job_tx, job_rx): (Sender<WorkerJob>, Receiver<WorkerJob>) = channel();
-        let (result_tx, result_rx): (Sender<WorkerResult>, Receiver<WorkerResult>) = channel();
-
-        // Wrap receiver in Arc<Mutex> for sharing between threads
-        let job_rx = Arc::new(Mutex::new(job_rx));
-
-        // Spawn worker threads (only for the workers we'll actually use)
-        let mut handles: Vec<JoinHandle<()>> = Vec::with_capacity(num_workers);
-
-        for worker_arc in self.workers.iter().take(num_workers) {
-            let worker = Arc::clone(worker_arc);
-            let job_rx = Arc::clone(&job_rx);
-            let result_tx = result_tx.clone();
-
-            let handle = thread::spawn(move || {
-                loop {
-                    // Try to get a job from the queue
-                    let job = {
-                        let rx = match job_rx.lock() {
-                            Ok(rx) => rx,
-                            Err(e) => {
-                                let _ = result_tx.send(WorkerResult {
-                                    index: 0,
-                                    result: Err(anyhow::anyhow!(
-                                        "Job receiver lock poisoned: {}",
-                                        e
-                                    )),
-                                });
-                                break;
-                            }
-                        };
-                        rx.recv()
-                    };
-
-                    match job {
-                        Ok(job) => {
-                            // Run the test (dereference Arc to get references)
-                            let result = match worker.lock() {
-                                Ok(mut w) => w.run_test(&job.transform, &job.config),
-                                Err(e) => Err(anyhow::anyhow!("Worker lock poisoned: {}", e)),
-                            };
-
-                            // Send result back
-                            let _ = result_tx.send(WorkerResult {
-                                index: job.index,
-                                result,
-                            });
-                        }
-                        Err(_) => {
-                            // Channel closed, exit thread
-                            break;
-                        }
-                    }
-                }
-            });
-
-            handles.push(handle);
-        }
-
-        // Drop the extra result sender so we can detect when all workers are done
-        drop(result_tx);
-
-        // Pre-wrap config in Arc (shared across all jobs)
-        let config = Arc::new(config.clone());
-
-        // Send all jobs
-        for (index, transform) in transforms.iter().enumerate() {
-            let job = WorkerJob {
-                index,
-                transform: Arc::new(transform.clone()),
-                config: Arc::clone(&config),
-            };
-            if job_tx.send(job).is_err() {
-                warn!("Failed to send job {}", index);
-            }
-        }
-
-        // Close the job channel to signal workers to exit after processing all jobs
-        drop(job_tx);
-
-        // Collect results
-        let mut results: Vec<JobState> = (0..num_tests).map(|_| JobState::Pending).collect();
-        for worker_result in result_rx {
-            match worker_result.result {
-                Ok(file_result) => results[worker_result.index] = JobState::Completed(file_result),
-                Err(e) => results[worker_result.index] = JobState::Failed(e.to_string()),
-            }
-        }
-
-        // Wait for all worker threads to finish
-        let mut worker_panicked = false;
-        for handle in handles {
-            if let Err(e) = handle.join() {
-                warn!("Worker thread panicked: {:?}", e);
-                worker_panicked = true;
-            }
-        }
-
-        // Convert to final result vector
-        results
-            .into_iter()
-            .enumerate()
-            .map(|(i, state)| match state {
-                JobState::Completed(result) => Ok(result),
-                JobState::Failed(msg) => Err(anyhow::anyhow!("{}", msg)),
-                JobState::Pending if worker_panicked => {
-                    Err(anyhow::anyhow!("Worker thread panicked"))
-                }
-                JobState::Pending => Err(anyhow::anyhow!("No result for test {}", i)),
-            })
-            .collect()
+        let workers = &self.workers[..num_workers];
+        scheduler::run_jobs(
+            transforms.iter().collect(),
+            num_workers,
+            |worker_index, transform: &TransformResult| match workers[worker_index].lock() {
+                Ok(mut worker) => worker.run_test(transform, config),
+                Err(e) => Err(anyhow::anyhow!("Worker lock poisoned: {}", e)),
+            },
+            || {
+                warn!("Worker thread panicked");
+                Err(anyhow::anyhow!("Worker thread panicked"))
+            },
+            &mut should_stop,
+        )
     }
 
     /// Shutdown all workers
@@ -716,6 +623,21 @@ pub fn find_worker_script() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bail_zero_never_stops() {
+        assert!(!bail_reached(0, 0));
+        assert!(!bail_reached(0, 100));
+    }
+
+    #[test]
+    fn bail_stops_once_n_suites_have_failed() {
+        assert!(!bail_reached(1, 0));
+        assert!(bail_reached(1, 1));
+        assert!(!bail_reached(3, 2));
+        assert!(bail_reached(3, 3));
+        assert!(bail_reached(3, 4));
+    }
 
     #[test]
     fn test_worker_config_default_values() {

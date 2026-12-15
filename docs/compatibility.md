@@ -46,7 +46,7 @@
 | `--runInBand`, `-i` | 1 | **Done** | Run tests serially |
 | `--watch` | 1 | **Done** | Re-run on file changes |
 | `--watchAll` | 1 | Planned | Re-run all tests on changes |
-| `--bail`, `-b` | 1 | **Done** | Exit after first failure |
+| `--bail[=<n>]`, `-b` | 1 | **Done** | Stop scheduling test files after `n` failed suites (default 1); falls back to `bail` from the config |
 | `--maxWorkers`, `-w` | 1 | **Done** | Number of worker processes |
 | `--json` | 1 | **Done** | Output results as JSON |
 | `--machine` | 1 | Planned | Structured output for AI agents |
