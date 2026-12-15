@@ -70,6 +70,10 @@ pub struct Args {
     #[arg(short = 't', long = "testNamePattern")]
     pub test_name_pattern: Option<String>,
 
+    /// Exit with code 0 instead of 1 when no test files are found
+    #[arg(long = "passWithNoTests")]
+    pub pass_with_no_tests: bool,
+
     /// Force fallback to upstream Jest
     #[arg(long = "fallback-to-jest")]
     pub fallback_to_jest: bool,
@@ -119,6 +123,7 @@ impl Args {
             coverage: self.coverage,
             test_name_pattern: self.test_name_pattern.clone(),
             verbose: self.verbose,
+            pass_with_no_tests: self.pass_with_no_tests,
         }
     }
 }
@@ -127,6 +132,26 @@ impl Args {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn pass_with_no_tests_defaults_to_false() {
+        let args = Args::try_parse_from(["jest"]).unwrap();
+        assert!(!args.pass_with_no_tests);
+        assert!(!args.to_run_flags().pass_with_no_tests);
+    }
+
+    #[test]
+    fn pass_with_no_tests_reaches_run_flags() {
+        let args = Args::try_parse_from(["jest", "--passWithNoTests", "src/"]).unwrap();
+        assert!(args.pass_with_no_tests);
+        assert!(args.to_run_flags().pass_with_no_tests);
+        assert_eq!(args.patterns, vec!["src/".to_string()]);
+    }
+
+    #[test]
+    fn pass_with_no_tests_uses_jest_spelling() {
+        assert!(Args::try_parse_from(["jest", "--pass-with-no-tests"]).is_err());
+    }
 
     #[test]
     fn help_links_to_the_real_project() {

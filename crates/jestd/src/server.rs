@@ -1079,7 +1079,7 @@ async fn execute_single_project_tests(
 
     if test_files.is_empty() {
         return Ok(RunResponse {
-            success: true,
+            success: no_tests_is_success(&request.flags),
             num_passed_suites: 0,
             num_failed_suites: 0,
             num_passed_tests: 0,
@@ -1380,6 +1380,12 @@ fn get_memory_usage() -> Option<u64> {
     }
 }
 
+/// Like Jest: a run that matches no test files fails unless
+/// `--passWithNoTests` is given or `--onlyChanged` found nothing to run.
+fn no_tests_is_success(flags: &rjest_protocol::RunFlags) -> bool {
+    flags.pass_with_no_tests || flags.only_changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1668,5 +1674,46 @@ mod tests {
         assert!(!bytes.is_empty());
         let parsed: Response = serde_json::from_slice(&bytes).unwrap();
         matches!(parsed, Response::Error(_));
+    }
+}
+
+#[cfg(test)]
+mod no_tests_found_tests {
+    use super::no_tests_is_success;
+    use rjest_protocol::RunFlags;
+
+    #[test]
+    fn no_tests_fails_by_default() {
+        assert!(!no_tests_is_success(&RunFlags::default()));
+    }
+
+    #[test]
+    fn pass_with_no_tests_succeeds() {
+        let flags = RunFlags {
+            pass_with_no_tests: true,
+            ..Default::default()
+        };
+        assert!(no_tests_is_success(&flags));
+    }
+
+    #[test]
+    fn only_changed_with_nothing_to_run_succeeds() {
+        let flags = RunFlags {
+            only_changed: true,
+            ..Default::default()
+        };
+        assert!(no_tests_is_success(&flags));
+    }
+
+    #[test]
+    fn old_clients_without_the_flag_still_deserialize() {
+        let flags: RunFlags = serde_json::from_str(
+            r#"{"run_in_band":false,"watch":false,"bail":false,"json_output":false,
+                "machine_output":false,"max_workers":null,"config_path":null,
+                "only_changed":false,"find_related_tests":[],"update_snapshots":false,
+                "coverage":false,"test_name_pattern":null,"verbose":false}"#,
+        )
+        .unwrap();
+        assert!(!flags.pass_with_no_tests);
     }
 }

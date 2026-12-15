@@ -69,6 +69,18 @@ Run only tests that import the given source files (one-shot equivalent of
 rjest --findRelatedTests src/utils.ts src/api.ts
 ```
 
+### `--passWithNoTests`
+
+By default, a run whose patterns match no test files prints
+`No tests found, exiting with code 1` and exits with code 1, as Jest does, so
+a mistyped path in CI fails instead of passing silently. With
+`--passWithNoTests` that case exits with code 0. `--onlyChanged` with nothing
+to run also exits with code 0.
+
+```bash
+rjest --passWithNoTests src/new-feature/
+```
+
 ## Execution
 
 ### `--runInBand`, `-i`
@@ -327,7 +339,7 @@ if set, otherwise `/tmp/rjest-<uid>.sock`. On Windows a named pipe
 | Code | Meaning |
 |------|---------|
 | 0    | All tests passed |
-| 1    | One or more tests failed |
+| 1    | One or more tests failed, or no tests were found (without `--passWithNoTests`) |
 | Non-zero (other) | Daemon, config, transform, or worker error |
 
 Daemon-side errors map to the [`ErrorCode`][proto] variants:
