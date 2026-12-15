@@ -109,6 +109,9 @@ pub struct RunFlags {
     pub test_name_pattern: Option<String>,
     /// Verbose output
     pub verbose: bool,
+    /// Treat a run that matches no test files as a success
+    #[serde(default)]
+    pub pass_with_no_tests: bool,
 }
 
 /// Request to start watch mode

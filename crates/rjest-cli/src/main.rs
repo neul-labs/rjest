@@ -53,6 +53,9 @@ fn run_tests(args: Args) -> Result<()> {
     match response {
         rjest_protocol::Response::Run(run_response) => {
             output::render(&run_response, &args)?;
+            if let Some(message) = no_tests_message(&run_response, &args) {
+                eprintln!("{message}");
+            }
             if run_response.success {
                 Ok(())
             } else {
@@ -66,6 +69,24 @@ fn run_tests(args: Args) -> Result<()> {
             anyhow::bail!("Unexpected response from daemon");
         }
     }
+}
+
+/// Jest's message for a run that matched no test files, or None if tests ran.
+fn no_tests_message(response: &rjest_protocol::RunResponse, args: &Args) -> Option<String> {
+    let suites = response.num_passed_suites + response.num_failed_suites;
+    if suites > 0 || !response.test_results.is_empty() {
+        return None;
+    }
+    Some(if response.success {
+        if args.only_changed && !args.pass_with_no_tests {
+            "No tests found related to files changed since last commit.".to_string()
+        } else {
+            "No tests found, exiting with code 0".to_string()
+        }
+    } else {
+        "No tests found, exiting with code 1\nRun with `--passWithNoTests` to exit with code 0"
+            .to_string()
+    })
 }
 
 fn run_watch_mode(args: Args) -> Result<()> {
@@ -202,6 +223,9 @@ mod fallback {
         if args.only_changed {
             cmd.arg("--onlyChanged");
         }
+        if args.pass_with_no_tests {
+            cmd.arg("--passWithNoTests");
+        }
         if let Some(ref max_workers) = args.max_workers {
             cmd.arg(format!("--maxWorkers={}", max_workers));
         }
@@ -217,5 +241,62 @@ mod fallback {
 
         let status = cmd.status()?;
         std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rjest_protocol::RunResponse;
+
+    fn empty_response(success: bool) -> RunResponse {
+        RunResponse {
+            success,
+            num_passed_suites: 0,
+            num_failed_suites: 0,
+            num_passed_tests: 0,
+            num_failed_tests: 0,
+            num_skipped_tests: 0,
+            num_todo_tests: 0,
+            duration_ms: 0,
+            test_results: vec![],
+            snapshot_summary: None,
+        }
+    }
+
+    fn args(argv: &[&str]) -> Args {
+        Args::try_parse_from(std::iter::once("jest").chain(argv.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn no_tests_found_fails_with_jest_message() {
+        let msg = no_tests_message(&empty_response(false), &args(&["missing/"])).unwrap();
+        assert!(
+            msg.starts_with("No tests found, exiting with code 1"),
+            "{msg}"
+        );
+        assert!(msg.contains("--passWithNoTests"), "{msg}");
+    }
+
+    #[test]
+    fn pass_with_no_tests_reports_code_0() {
+        let msg = no_tests_message(&empty_response(true), &args(&["--passWithNoTests"])).unwrap();
+        assert_eq!(msg, "No tests found, exiting with code 0");
+    }
+
+    #[test]
+    fn only_changed_with_nothing_to_run() {
+        let msg = no_tests_message(&empty_response(true), &args(&["-o"])).unwrap();
+        assert_eq!(
+            msg,
+            "No tests found related to files changed since last commit."
+        );
+    }
+
+    #[test]
+    fn no_message_when_suites_ran() {
+        let mut response = empty_response(true);
+        response.num_passed_suites = 1;
+        assert!(no_tests_message(&response, &args(&[])).is_none());
     }
 }
