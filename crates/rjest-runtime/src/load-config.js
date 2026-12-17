@@ -86,6 +86,16 @@ async function loadConfigManually(projectRoot) {
   return normalizeConfig(config, {}, projectRoot);
 }
 
+// Jest's bail is a boolean or the number of failed test suites to stop after;
+// the daemon wants the number (0 = run everything).
+function normalizeBail(bail) {
+  if (bail === true) {
+    return 1;
+  }
+  const count = Number(bail);
+  return Number.isInteger(count) && count > 0 ? count : 0;
+}
+
 function normalizeConfig(projectConfig, globalConfig, projectRoot) {
   // Extract the fields we care about
   const normalized = {
@@ -118,7 +128,8 @@ function normalizeConfig(projectConfig, globalConfig, projectRoot) {
     snapshotSerializers: projectConfig.snapshotSerializers || [],
     testTimeout: projectConfig.testTimeout || 5000,
     verbose: projectConfig.verbose || false,
-    bail: projectConfig.bail || 0,
+    // jest-config's readConfig puts bail in globalConfig; a hand-loaded config has it on the project
+    bail: normalizeBail(globalConfig.bail !== undefined ? globalConfig.bail : projectConfig.bail),
     maxWorkers: globalConfig.maxWorkers || '50%',
     projects: projectConfig.projects || null,
     displayName: projectConfig.displayName || null,

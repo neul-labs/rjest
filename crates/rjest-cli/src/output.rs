@@ -131,13 +131,16 @@ fn print_summary(response: &RunResponse) {
         format!("\x1b[32m{} passed\x1b[0m", response.num_passed_tests)
     };
 
-    let total_suites = response.num_passed_suites + response.num_failed_suites;
     let total_tests = response.num_passed_tests
         + response.num_failed_tests
         + response.num_skipped_tests
         + response.num_todo_tests;
 
-    println!("Test Suites: {}, {} total", suites_status, total_suites);
+    println!(
+        "Test Suites: {}, {}",
+        suites_status,
+        suites_total_label(response)
+    );
     println!("Tests:       {}, {} total", tests_status, total_tests);
 
     if response.num_skipped_tests > 0 {
@@ -170,4 +173,86 @@ fn print_summary(response: &RunResponse) {
     // Print timing
     let duration_secs = response.duration_ms as f64 / 1000.0;
     println!("Time:        {:.3} s", duration_secs);
+
+    if let Some(notice) = bail_notice(response) {
+        println!("\x1b[31m{}\x1b[0m", notice);
+    }
+}
+
+/// "N total", or "N of M total" when some test files were not run (as Jest prints it)
+fn suites_total_label(response: &RunResponse) -> String {
+    let run = response.num_passed_suites + response.num_failed_suites;
+    if response.num_not_run_suites > 0 {
+        format!("{} of {} total", run, run + response.num_not_run_suites)
+    } else {
+        format!("{} total", run)
+    }
+}
+
+/// Line telling the user the run stopped early because of `bail`
+fn bail_notice(response: &RunResponse) -> Option<String> {
+    if !response.bailed {
+        return None;
+    }
+    let failed = format!(
+        "Test run stopped early (bail): {} failed test suite{}",
+        response.num_failed_suites,
+        if response.num_failed_suites == 1 {
+            ""
+        } else {
+            "s"
+        },
+    );
+    let not_run = response.num_not_run_suites;
+    Some(match not_run {
+        0 => format!("{}.", failed),
+        1 => format!("{}, 1 test file was not run.", failed),
+        n => format!("{}, {} test files were not run.", failed, n),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(failed: u32, passed: u32, not_run: u32, bailed: bool) -> RunResponse {
+        RunResponse {
+            success: failed == 0,
+            num_passed_suites: passed,
+            num_failed_suites: failed,
+            num_passed_tests: 0,
+            num_failed_tests: 0,
+            num_skipped_tests: 0,
+            num_todo_tests: 0,
+            duration_ms: 0,
+            test_results: vec![],
+            snapshot_summary: None,
+            bailed,
+            num_not_run_suites: not_run,
+        }
+    }
+
+    #[test]
+    fn summary_counts_files_that_were_not_run() {
+        assert_eq!(suites_total_label(&response(1, 2, 0, false)), "3 total");
+        assert_eq!(suites_total_label(&response(1, 1, 3, true)), "2 of 5 total");
+    }
+
+    #[test]
+    fn summary_says_the_run_stopped_early() {
+        assert_eq!(bail_notice(&response(1, 0, 0, false)), None);
+        assert_eq!(
+            bail_notice(&response(1, 0, 3, true)).unwrap(),
+            "Test run stopped early (bail): 1 failed test suite, 3 test files were not run."
+        );
+        assert_eq!(
+            bail_notice(&response(2, 4, 1, true)).unwrap(),
+            "Test run stopped early (bail): 2 failed test suites, 1 test file was not run."
+        );
+        // Multi-project runs stop before later projects, whose files are not counted
+        assert_eq!(
+            bail_notice(&response(1, 0, 0, true)).unwrap(),
+            "Test run stopped early (bail): 1 failed test suite."
+        );
+    }
 }

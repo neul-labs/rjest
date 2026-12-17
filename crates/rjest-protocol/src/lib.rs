@@ -23,6 +23,26 @@ pub fn socket_path() -> std::path::PathBuf {
     }
 }
 
+/// Accept `bail` in `RunFlags` as a count, or as the boolean an older CLI sends
+/// (`true` means 1, `false` means the flag was not given).
+fn deserialize_bail_flag<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum BailFlag {
+        Flag(bool),
+        Count(u32),
+    }
+
+    Ok(match Option::<BailFlag>::deserialize(deserializer)? {
+        None | Some(BailFlag::Flag(false)) => None,
+        Some(BailFlag::Flag(true)) => Some(1),
+        Some(BailFlag::Count(n)) => Some(n),
+    })
+}
+
 /// Request sent from CLI to daemon
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -87,8 +107,11 @@ pub struct RunFlags {
     pub run_in_band: bool,
     /// Watch mode - re-run on file changes
     pub watch: bool,
-    /// Exit after first test failure
-    pub bail: bool,
+    /// Stop scheduling new test files once this many test suites have failed
+    /// (`--bail` is 1, `--bail=N` is N, 0 turns bailing off). `None` means the
+    /// flag was not given, so the `bail` value from the Jest config applies.
+    #[serde(default, deserialize_with = "deserialize_bail_flag")]
+    pub bail: Option<u32>,
     /// Output results as JSON
     pub json_output: bool,
     /// Machine-readable output for AI agents
@@ -184,6 +207,12 @@ pub struct RunResponse {
     pub test_results: Vec<TestFileResult>,
     /// Snapshot summary
     pub snapshot_summary: Option<SnapshotSummary>,
+    /// The run stopped early because the bail threshold was reached
+    #[serde(default)]
+    pub bailed: bool,
+    /// Number of test files that were not run because the run stopped early
+    #[serde(default)]
+    pub num_not_run_suites: u32,
 }
 
 /// Results for a single test file
@@ -376,4 +405,62 @@ pub enum ErrorCode {
 /// IPC address for nng
 pub fn ipc_address() -> String {
     format!("ipc://{}", socket_path().display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_flags_without_bail_mean_use_the_config() {
+        let flags: RunFlags = serde_json::from_str(
+            r#"{"run_in_band":false,"watch":false,"json_output":false,
+                "machine_output":false,"max_workers":null,"config_path":null,
+                "only_changed":false,"find_related_tests":[],"update_snapshots":false,
+                "coverage":false,"test_name_pattern":null,"verbose":false}"#,
+        )
+        .unwrap();
+        assert_eq!(flags.bail, None);
+    }
+
+    #[test]
+    fn run_flags_bail_accepts_the_boolean_an_older_cli_sends() {
+        let parse = |v: &str| {
+            let json = format!(
+                r#"{{"run_in_band":false,"watch":false,"bail":{v},"json_output":false,
+                "machine_output":false,"max_workers":null,"config_path":null,
+                "only_changed":false,"find_related_tests":[],"update_snapshots":false,
+                "coverage":false,"test_name_pattern":null,"verbose":false}}"#
+            );
+            serde_json::from_str::<RunFlags>(&json).unwrap().bail
+        };
+        assert_eq!(parse("false"), None);
+        assert_eq!(parse("true"), Some(1));
+        assert_eq!(parse("2"), Some(2));
+        assert_eq!(parse("null"), None);
+    }
+
+    #[test]
+    fn run_flags_bail_round_trips() {
+        let flags = RunFlags {
+            bail: Some(3),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&flags).unwrap();
+        let back: RunFlags = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.bail, Some(3));
+    }
+
+    #[test]
+    fn run_response_without_bail_fields_is_not_bailed() {
+        let response: RunResponse = serde_json::from_str(
+            r#"{"success":true,"num_passed_suites":1,"num_failed_suites":0,
+                "num_passed_tests":1,"num_failed_tests":0,"num_skipped_tests":0,
+                "num_todo_tests":0,"duration_ms":5,"test_results":[],
+                "snapshot_summary":null}"#,
+        )
+        .unwrap();
+        assert!(!response.bailed);
+        assert_eq!(response.num_not_run_suites, 0);
+    }
 }

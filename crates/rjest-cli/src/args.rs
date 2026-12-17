@@ -26,9 +26,18 @@ pub struct Args {
     #[arg(long = "watchAll")]
     pub watch_all: bool,
 
-    /// Exit immediately after first test failure
-    #[arg(short, long)]
-    pub bail: bool,
+    /// Stop running tests after N failed test suites (default 1 when given
+    /// without a value). Overrides `bail` in the Jest config; `--bail=0` turns
+    /// it off.
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "1"
+    )]
+    pub bail: Option<u32>,
 
     /// Print test results in JSON format
     #[arg(long)]
@@ -133,6 +142,43 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
 
+    fn parse(args: &[&str]) -> Args {
+        let mut argv = vec!["jest"];
+        argv.extend_from_slice(args);
+        Args::try_parse_from(argv).unwrap()
+    }
+
+    #[test]
+    fn bail_is_off_unless_given() {
+        assert_eq!(parse(&[]).to_run_flags().bail, None);
+    }
+
+    #[test]
+    fn bail_without_a_value_stops_after_one_failed_suite() {
+        assert_eq!(parse(&["--bail"]).to_run_flags().bail, Some(1));
+        assert_eq!(parse(&["-b"]).to_run_flags().bail, Some(1));
+    }
+
+    #[test]
+    fn bail_accepts_a_count() {
+        assert_eq!(parse(&["--bail=3"]).to_run_flags().bail, Some(3));
+        assert_eq!(parse(&["-b=2"]).to_run_flags().bail, Some(2));
+        assert_eq!(parse(&["--bail=0"]).to_run_flags().bail, Some(0));
+    }
+
+    #[test]
+    fn bail_does_not_swallow_a_test_pattern() {
+        let args = parse(&["--bail", "src/math"]);
+        assert_eq!(args.bail, Some(1));
+        assert_eq!(args.patterns, vec!["src/math".to_string()]);
+    }
+
+    #[test]
+    fn bail_rejects_a_value_that_is_not_a_count() {
+        assert!(Args::try_parse_from(["jest", "--bail=abc"]).is_err());
+        assert!(Args::try_parse_from(["jest", "--bail=-1"]).is_err());
+    }
+
     #[test]
     fn pass_with_no_tests_defaults_to_false() {
         let args = Args::try_parse_from(["jest"]).unwrap();
@@ -174,7 +220,7 @@ mod tests {
         let f = flags(&[]);
         assert!(!f.run_in_band);
         assert!(!f.watch);
-        assert!(!f.bail);
+        assert_eq!(f.bail, None);
         assert!(!f.json_output);
         assert!(!f.machine_output);
         assert_eq!(f.max_workers, None);
@@ -201,8 +247,8 @@ mod tests {
 
     #[test]
     fn bail() {
-        assert!(flags(&["--bail"]).bail);
-        assert!(flags(&["-b"]).bail);
+        assert_eq!(flags(&["--bail"]).bail, Some(1));
+        assert_eq!(flags(&["-b"]).bail, Some(1));
     }
 
     #[test]
@@ -285,7 +331,7 @@ mod tests {
         let args = Args::try_parse_from(["jest", "src/math", "utils.test.ts", "--bail"]).unwrap();
         let request = args.to_run_request().unwrap();
         assert_eq!(request.patterns, vec!["src/math", "utils.test.ts"]);
-        assert!(request.flags.bail);
+        assert_eq!(request.flags.bail, Some(1));
         assert_eq!(
             request.project_root,
             std::env::current_dir().unwrap().to_string_lossy()

@@ -176,22 +176,29 @@ impl DaemonState {
     }
 
     /// Run tests using the shared worker pool
+    ///
+    /// With `bail` greater than 0, stops starting new test files once that many
+    /// have failed; files that were not run are `None`.
     fn run_tests_with_pool(
         &self,
         transforms: &[crate::transform::TransformResult],
         config: &WorkerConfig,
-    ) -> Vec<Result<crate::worker::TestFileResult>> {
+        bail: u32,
+    ) -> Vec<Option<Result<crate::worker::TestFileResult>>> {
         let mut pool = match self.worker_pool.lock() {
             Ok(pool) => pool,
             Err(e) => {
-                return vec![Err(anyhow::anyhow!("Worker pool lock poisoned: {}", e))];
+                return vec![Some(Err(anyhow::anyhow!(
+                    "Worker pool lock poisoned: {}",
+                    e
+                )))];
             }
         };
 
         if let Some(ref mut p) = *pool {
-            p.run_tests(transforms, config)
+            p.run_tests(transforms, config, bail)
         } else {
-            vec![Err(anyhow::anyhow!("No worker pool available"))]
+            vec![Some(Err(anyhow::anyhow!("No worker pool available")))]
         }
     }
 
@@ -628,6 +635,12 @@ fn get_max_workers(
     }
 }
 
+/// Bail threshold for a run: the `--bail` flag wins over `bail` from the Jest
+/// config. 0 means run every test file.
+fn effective_bail(bail_flag: Option<u32>, config_bail: u32) -> u32 {
+    bail_flag.unwrap_or(config_bail)
+}
+
 #[instrument(skip(state), fields(project = %request.project_root))]
 async fn execute_tests(request: &RunRequest, state: &Arc<DaemonState>) -> Result<RunResponse> {
     // Validate and canonicalize project root
@@ -644,7 +657,9 @@ async fn execute_tests(request: &RunRequest, state: &Arc<DaemonState>) -> Result
     // Check for multi-project configuration (Arc derefs to JestConfig automatically)
     if let Some(ref projects) = config.projects {
         if !projects.is_empty() {
-            return execute_multi_project_tests(request, state, &project_root, projects).await;
+            let bail = effective_bail(request.flags.bail, config.bail);
+            return execute_multi_project_tests(request, state, &project_root, projects, bail)
+                .await;
         }
     }
 
@@ -901,6 +916,7 @@ async fn execute_multi_project_tests(
     state: &Arc<DaemonState>,
     root_dir: &Path,
     projects: &[serde_json::Value],
+    bail: u32,
 ) -> Result<RunResponse> {
     let start_time = Instant::now();
 
@@ -918,8 +934,16 @@ async fn execute_multi_project_tests(
     let mut total_snap_updated = 0u32;
     let mut total_snap_matched = 0u32;
     let mut total_snap_unmatched = 0u32;
+    let mut total_not_run_suites = 0u32;
+    let mut bailed = false;
 
     for project in projects {
+        if crate::worker::bail_reached(bail, total_failed_suites) {
+            // bail is counted across all projects, as in Jest: start no further project
+            bailed = true;
+            break;
+        }
+
         // Extract project path from the config value
         let project_path = match project {
             serde_json::Value::String(s) => {
@@ -961,11 +985,18 @@ async fn execute_multi_project_tests(
 
         info!("Running tests for project: {}", project_path.display());
 
-        // Create a request for this specific project
+        // Create a request for this specific project, passing on what is left of
+        // the bail budget so failures in earlier projects count
+        let mut flags = request.flags.clone();
+        flags.bail = Some(if bail > 0 {
+            bail - total_failed_suites
+        } else {
+            0
+        });
         let project_request = RunRequest {
             project_root: project_path.to_string_lossy().to_string(),
             patterns: request.patterns.clone(),
-            flags: request.flags.clone(),
+            flags,
         };
 
         // Execute tests for this project
@@ -977,6 +1008,8 @@ async fn execute_multi_project_tests(
                 total_failed_tests += result.num_failed_tests;
                 total_skipped_tests += result.num_skipped_tests;
                 total_todo_tests += result.num_todo_tests;
+                total_not_run_suites += result.num_not_run_suites;
+                bailed |= result.bailed;
 
                 if let Some(snap) = &result.snapshot_summary {
                     total_snap_added += snap.added;
@@ -1037,6 +1070,8 @@ async fn execute_multi_project_tests(
         duration_ms,
         test_results: all_test_results,
         snapshot_summary,
+        bailed,
+        num_not_run_suites: total_not_run_suites,
     })
 }
 
@@ -1089,6 +1124,8 @@ async fn execute_single_project_tests(
             duration_ms: start_time.elapsed().as_millis() as u64,
             test_results: vec![],
             snapshot_summary: None,
+            bailed: false,
+            num_not_run_suites: 0,
         });
     }
 
@@ -1113,25 +1150,47 @@ async fn execute_single_project_tests(
     );
     state.ensure_pool(max_workers)?;
 
-    // Run tests using shared pool
-    let results = state.run_tests_with_pool(&transforms, &worker_config);
+    // Files that failed to transform count as failed suites towards bail
+    let bail = effective_bail(request.flags.bail, config.bail);
+    let num_transform_errors = transform_errors.len() as u32;
+
+    // Run tests using shared pool, unless bail was already reached
+    let results = if crate::worker::bail_reached(bail, num_transform_errors) {
+        transforms.iter().map(|_| None).collect()
+    } else {
+        let remaining_bail = if bail > 0 {
+            bail - num_transform_errors
+        } else {
+            0
+        };
+        state.run_tests_with_pool(&transforms, &worker_config, remaining_bail)
+    };
 
     // Aggregate results using shared helper
     let mut aggregated = AggregatedResults::new();
 
     for result in results {
         match result {
-            Ok(file_result) => aggregated.add_file_result(file_result),
-            Err(e) => {
+            Some(Ok(file_result)) => aggregated.add_file_result(file_result),
+            Some(Err(e)) => {
                 aggregated.num_failed_suites += 1;
                 warn!("Test file failed: {}", e);
             }
+            None => aggregated.num_not_run_suites += 1,
         }
     }
 
     // Add transform errors as failed test results
     for (path, error_msg) in transform_errors {
         aggregated.add_transform_error(path, error_msg);
+    }
+
+    if aggregated.num_not_run_suites > 0 {
+        aggregated.bailed = true;
+        info!(
+            "Bail: stopped after {} failed test suites, {} test files not run",
+            aggregated.num_failed_suites, aggregated.num_not_run_suites
+        );
     }
 
     let total_tests = aggregated.num_passed_tests
@@ -1155,6 +1214,8 @@ async fn execute_single_project_tests(
         duration_ms: start_time.elapsed().as_millis() as u64,
         test_results: aggregated.test_results,
         snapshot_summary,
+        bailed: aggregated.bailed,
+        num_not_run_suites: aggregated.num_not_run_suites,
     })
 }
 
@@ -1214,6 +1275,10 @@ struct AggregatedResults {
     snap_updated: u32,
     snap_matched: u32,
     snap_unmatched: u32,
+    /// Test files not run because the bail threshold was reached
+    num_not_run_suites: u32,
+    /// The run stopped early because of bail
+    bailed: bool,
 }
 
 impl AggregatedResults {
@@ -1230,6 +1295,8 @@ impl AggregatedResults {
             snap_updated: 0,
             snap_matched: 0,
             snap_unmatched: 0,
+            num_not_run_suites: 0,
+            bailed: false,
         }
     }
 
@@ -1600,6 +1667,20 @@ mod tests {
         assert_eq!(summary.updated, 1); // 0 + 1
         assert_eq!(summary.matched, 5); // 2 + 3
         assert_eq!(summary.unmatched, 1); // 0 + 1
+    }
+
+    #[test]
+    fn bail_flag_overrides_the_config() {
+        assert_eq!(effective_bail(Some(2), 5), 2);
+        assert_eq!(effective_bail(Some(1), 0), 1);
+        // --bail=0 turns off a bail set in the config
+        assert_eq!(effective_bail(Some(0), 3), 0);
+    }
+
+    #[test]
+    fn bail_comes_from_the_config_when_the_flag_is_absent() {
+        assert_eq!(effective_bail(None, 3), 3);
+        assert_eq!(effective_bail(None, 0), 0);
     }
 
     #[test]
