@@ -21,6 +21,10 @@ use std::path::Path;
 /// - `*(x)` = zero or more of x
 /// - `@(x|y)` = one of x or y
 pub fn glob_match(pattern: &str, path: &str) -> bool {
+    compile_glob(pattern).is_match(path)
+}
+
+pub fn compile_glob(pattern: &str) -> regex::Regex {
     // Convert Jest/minimatch glob pattern to regex
     let mut regex_pattern = String::new();
     let chars: Vec<char> = pattern.chars().collect();
@@ -92,13 +96,8 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
         }
     }
 
-    match regex::Regex::new(&format!("{}$", regex_pattern)) {
-        Ok(re) => re.is_match(path),
-        Err(_) => {
-            // Fallback: simple substring match
-            path.contains(".test.") || path.contains(".spec.") || path.contains("__tests__")
-        }
-    }
+    regex::Regex::new(&format!("{}$", regex_pattern))
+        .unwrap_or_else(|_| regex::Regex::new(r"\.test\.|\.spec\.|__tests__").unwrap())
 }
 
 /// Extract a group from glob pattern - handles nested parentheses

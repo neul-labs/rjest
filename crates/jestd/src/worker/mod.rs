@@ -220,7 +220,10 @@ impl Worker {
         let request = RunRequest {
             req_type: "run".to_string(),
             path: transform.original_path.to_string_lossy().to_string(),
-            code: transform.code.clone(),
+            code: transform
+                .code
+                .clone()
+                .context("Missing compiled test code")?,
             config: config.clone(),
         };
 

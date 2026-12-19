@@ -19,7 +19,11 @@ use swc_ecma_transforms_base::resolver;
 use swc_ecma_transforms_module::common_js::{self, FeatureFlag};
 use swc_ecma_transforms_module::path::Resolver;
 use swc_ecma_transforms_typescript::strip;
-use swc_ecma_visit::visit_mut_pass;
+use swc_ecma_visit::{visit_mut_pass, VisitWith};
+
+mod imports;
+pub(crate) use imports::Resolver as ImportResolver;
+use imports::{Import, Imports};
 use tracing::{info, warn};
 
 /// Size of the in-memory LRU cache for transforms
@@ -28,14 +32,16 @@ const LRU_CACHE_SIZE: usize = 1000;
 /// Cached transform result
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransformResult {
-    /// Compiled JavaScript code
-    pub code: String,
+    /// Absent when only the import graph has been requested.
+    pub code: Option<String>,
     /// Source map (JSON string)
     pub source_map: Option<String>,
     /// Original file path
     pub original_path: PathBuf,
     /// Content hash of source
     pub source_hash: String,
+    // None for plain JS until a related-test query needs its imports.
+    imports: Option<Vec<Import>>,
 }
 
 /// Transform cache backed by sled with LRU in-memory layer
@@ -195,19 +201,74 @@ impl Transformer {
         let source_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
 
         // Check cache first
-        if let Some(cached) = self.cache.get(path, &source_hash) {
-            return Ok(cached);
-        }
+        let cached_imports = match self.cache.get(path, &source_hash) {
+            Some(cached) if cached.code.is_some() => return Ok(cached),
+            Some(cached) => cached.imports,
+            None => None,
+        };
 
         // Transform with native SWC using shared globals
-        let result = GLOBALS.set(&self.globals, || {
+        let mut result = GLOBALS.set(&self.globals, || {
             transform_with_native_swc(path, &source, &source_hash)
         })?;
 
+        result.imports = cached_imports.or(result.imports);
         // Cache result (non-blocking)
         self.cache.set(path, &result);
 
         Ok(result)
+    }
+
+    /// Parse dependencies without running code generation on the entire project.
+    /// Normal JS execution still bypasses SWC, and TS/JSX transforms already
+    /// capture their imports before lowering to CommonJS.
+    pub fn dependencies(&self, path: &Path, resolver: &ImportResolver) -> Result<Vec<PathBuf>> {
+        let source = std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        let source_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
+        let mut result = self
+            .cache
+            .get(path, &source_hash)
+            .unwrap_or_else(|| TransformResult {
+                code: None,
+                imports: None,
+                source_map: None,
+                original_path: path.to_path_buf(),
+                source_hash,
+            });
+        let mut dirty = result.imports.is_none();
+        if dirty {
+            let cm = SourceMap::default();
+            let file = cm.new_source_file(Lrc::new(FileName::Real(path.into())), source);
+            let syntax = syntax_for(path.extension().and_then(|ext| ext.to_str()).unwrap_or(""));
+            let program = swc_ecma_parser::parse_file_as_program(
+                &file,
+                syntax,
+                EsVersion::Es2020,
+                None,
+                &mut vec![],
+            )
+            .map_err(|err| anyhow::anyhow!("Failed to parse {}: {:?}", path.display(), err))?;
+            let mut imports = Imports {
+                dir: path.parent().unwrap_or(Path::new("")),
+                edges: vec![],
+            };
+            program.visit_with(&mut imports);
+            result.imports = Some(imports.edges);
+        }
+        let mut dependencies = Vec::new();
+        for import in result.imports.iter_mut().flatten() {
+            let target = resolver.resolve(import, &mut dependencies);
+            if import.target != target {
+                dirty = true;
+                import.target = target;
+            }
+            dependencies.extend(import.target.clone());
+        }
+        if dirty {
+            self.cache.set(path, &result);
+        }
+        Ok(dependencies)
     }
 
     /// Transform multiple files in parallel, returning results in same order
@@ -228,7 +289,8 @@ fn transform_with_native_swc(
     // Fast path: no transform needed for plain JS
     if !matches!(extension, "ts" | "tsx" | "jsx" | "mts" | "cts") {
         return Ok(TransformResult {
-            code: source.to_string(),
+            code: Some(source.to_string()),
+            imports: None,
             source_map: None,
             original_path: path.to_path_buf(),
             source_hash: source_hash.to_string(),
@@ -236,28 +298,19 @@ fn transform_with_native_swc(
     }
 
     // Transform TypeScript/JSX
-    let code = transform_typescript(path, source, extension)?;
+    let (code, imports) = transform_typescript(path, source, extension)?;
 
     Ok(TransformResult {
-        code,
+        code: Some(code),
+        imports: Some(imports),
         source_map: None,
         original_path: path.to_path_buf(),
         source_hash: source_hash.to_string(),
     })
 }
 
-/// Transform TypeScript/TSX/JSX to JavaScript using native SWC
-fn transform_typescript(path: &Path, source: &str, extension: &str) -> Result<String> {
-    let cm: Lrc<SourceMap> = Default::default();
-    let comments = SingleThreadedComments::default();
-
-    let fm = cm.new_source_file(
-        Lrc::new(FileName::Real(path.to_path_buf())),
-        source.to_string(),
-    );
-
-    // Determine syntax based on extension
-    let syntax = match extension {
+fn syntax_for(extension: &str) -> Syntax {
+    match extension {
         "ts" | "mts" | "cts" => Syntax::Typescript(TsSyntax {
             tsx: false,
             decorators: true,
@@ -278,9 +331,29 @@ fn transform_typescript(path: &Path, source: &str, extension: &str) -> Result<St
             decorators_before_export: true,
             ..Default::default()
         }),
-        _ => Syntax::Es(EsSyntax::default()),
-    };
+        _ => Syntax::Es(EsSyntax {
+            jsx: true,
+            allow_return_outside_function: true,
+            ..Default::default()
+        }),
+    }
+}
 
+/// Transform TypeScript/TSX/JSX to JavaScript using native SWC
+fn transform_typescript(
+    path: &Path,
+    source: &str,
+    extension: &str,
+) -> Result<(String, Vec<Import>)> {
+    let cm: Lrc<SourceMap> = Default::default();
+    let comments = SingleThreadedComments::default();
+
+    let fm = cm.new_source_file(
+        Lrc::new(FileName::Real(path.to_path_buf())),
+        source.to_string(),
+    );
+
+    let syntax = syntax_for(extension);
     // Parse the file
     let mut errors = vec![];
     let module = parse_file_as_module(&fm, syntax, EsVersion::Es2020, Some(&comments), &mut errors)
@@ -289,6 +362,12 @@ fn transform_typescript(path: &Path, source: &str, extension: &str) -> Result<St
     if !errors.is_empty() {
         warn!("Parse warnings for {}: {:?}", path.display(), errors);
     }
+
+    let mut imports = Imports {
+        dir: path.parent().unwrap_or(Path::new("")),
+        edges: vec![],
+    };
+    module.visit_with(&mut imports);
 
     // Apply transforms using Program
     let unresolved_mark = Mark::new();
@@ -343,7 +422,10 @@ fn transform_typescript(path: &Path, source: &str, extension: &str) -> Result<St
             .context("Failed to emit module")?;
     }
 
-    String::from_utf8(buf).context("Invalid UTF-8 in generated code")
+    Ok((
+        String::from_utf8(buf).context("Invalid UTF-8 in generated code")?,
+        imports.edges,
+    ))
 }
 
 #[cfg(test)]
@@ -364,7 +446,7 @@ function foo(a: number, b: string): void {
         });
 
         assert!(result.is_ok());
-        let code = result.unwrap();
+        let (code, _) = result.unwrap();
         assert!(!code.contains(": number"));
         assert!(!code.contains(": string"));
         assert!(!code.contains(": void"));
@@ -387,7 +469,7 @@ const Component = (props: Props) => {
         });
 
         assert!(result.is_ok());
-        let code = result.unwrap();
+        let (code, _) = result.unwrap();
         assert!(!code.contains("interface Props"));
         assert!(!code.contains(": Props"));
     }
