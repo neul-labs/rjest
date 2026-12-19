@@ -103,4 +103,4 @@ Follow the [fixture setup](../BENCHMARK.md#running-benchmarks) before running th
 The harness checks test counts before timing cold and warm rjest, Jest with
 and without its transform cache, and any available Vitest and Bun baselines.
 The resulting `basic-ts.json` contains hyperfine samples and machine details.
-Hyperfine's memory samples do not measure the resident daemon and worker pool.
+Linux results also report the warm daemon's RSS and the total with its workers.

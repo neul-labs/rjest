@@ -1,8 +1,11 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { cpus, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { daemonRssKiB } from './rss.mjs';
 
 const [fixture = 'basic-ts', output = `${fixture}.json`] = process.argv.slice(2);
 if (!['basic-ts', 'large-suite', 'monorepo'].includes(fixture)) {
@@ -65,7 +68,9 @@ const stop = `
   wait "$pid" && grep -Eq '^(Daemon stopped|Daemon is not running)$' stop.log
 `;
 
-function benchmark() {
+const socket = join(work, `rjest-${process.getuid()}.sock`);
+
+async function benchmark() {
   const versions = {
     node: process.version, jest: run(jest, ['--version']),
     vitest: run('vitest', ['--version'], true), bun: run('bun', ['--version'], true),
@@ -86,7 +91,21 @@ function benchmark() {
   if (versions.bun) runners.push(['Bun', 'cd jest && bun test', '2>&1']);
 
   const args = ['--warmup', '1', '--runs', '5', '--export-json', 'times.json'];
+  // Start the preflight daemon ourselves so RSS sampling never needs a
+  // system-wide process lookup. Hyperfine still times normal CLI startup.
+  const daemon = spawn(`${rjest}d`, [], { env, cwd: join(work, 'rjest'), stdio: 'ignore' });
+  await once(daemon, 'spawn');
+  const deadline = Date.now() + 5000;
+  while (!existsSync(socket)) {
+    if (daemon.exitCode !== null || Date.now() >= deadline) {
+      daemon.kill();
+      throw new Error('Preflight daemon failed to start');
+    }
+    await delay(20);
+  }
+
   let tests;
+  let rssKiB;
   for (const [name, command, report, prepare = ':'] of runners) {
     const text = run('sh', ['-c', `${command} ${report}`]);
     const result = name === 'Bun' ? null : JSON.parse(text);
@@ -94,6 +113,12 @@ function benchmark() {
       : Number(text.match(/^\s*(\d+) pass\s*$/m)?.[1]);
     if (!Number.isInteger(count) || count < 1 || (tests !== undefined && count !== tests)) {
       throw new Error(`${name} passed ${count} tests, expected ${tests ?? 'a positive count'}`);
+    }
+    if (name === 'rjest warm') {
+      rssKiB = daemonRssKiB(daemon.pid);
+      run('sh', ['-c', stop]);
+      if (daemon.exitCode === null && daemon.signalCode === null) await once(daemon, 'exit');
+      console.log(rssKiB ? `RSS (KiB): daemon ${rssKiB.daemon}, with workers ${rssKiB.total}` : 'Daemon RSS unavailable');
     }
     tests = count;
     console.log(`${name}: ${tests} passed`);
@@ -103,14 +128,14 @@ function benchmark() {
   run('hyperfine', args);
   const timings = JSON.parse(readFileSync(join(work, 'times.json'), 'utf8'));
   const cpu = cpus();
-  const data = { fixture, tests, versions, cpu: cpu[0].model, cores: cpu.length, ...timings };
+  const data = { fixture, tests, versions, cpu: cpu[0].model, cores: cpu.length, rssKiB, ...timings };
   writeFileSync(output, JSON.stringify(data, null, 2) + '\n');
   console.log(`Wrote ${output}`);
 }
 
 try {
-  benchmark();
+  await benchmark();
 } finally {
-  if (existsSync(join(work, `rjest-${process.getuid()}.sock`))) run('sh', ['-c', stop]);
+  if (existsSync(socket)) run('sh', ['-c', stop]);
   rmSync(work, { recursive: true, force: true });
 }

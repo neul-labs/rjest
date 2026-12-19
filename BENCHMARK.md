@@ -135,7 +135,10 @@ with `--no-cache`. The harness limits rjest, Jest and Vitest to one test worker
 and runs `bun test` with its defaults.
 
 Each file contains hyperfine results, test count, tool versions, CPU model and
-logical core count. The figures above predate this harness.
+logical core count. On Linux, `rssKiB.daemon` and `rssKiB.total` record resident
+memory for the daemon alone and with its workers after the warm test-count
+check. If unavailable, `rssKiB` is `null`. Hyperfine records per-command peak
+memory separately in `memory_usage_byte`. The figures above predate this harness.
 
 ## Environment
 
