@@ -1,0 +1,38 @@
+name: Fixture benchmarks
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Build runners and install dependencies
+        run: |
+          cargo build --release --locked
+          cargo install hyperfine --version 1.21.0 --locked
+          npm ci --prefix tests/fixtures/basic-ts --ignore-scripts
+          npm ci --prefix tests/fixtures/large-suite --ignore-scripts
+          npm install --prefix "$RUNNER_TEMP/tools" --ignore-scripts vitest@4.0.18
+          echo "$RUNNER_TEMP/tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Check test counts and benchmark
+        run: |
+          mkdir results
+          for fixture in basic-ts large-suite monorepo; do
+            ./benchmarks/run.sh "$fixture" "results/$fixture.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixture-benchmarks
+          path: results/*.json
+          if-no-files-found: error

@@ -94,15 +94,13 @@ To reduce memory usage:
 
 ## Running benchmarks
 
-The project includes a benchmark script to measure performance:
+Follow the [fixture setup](../BENCHMARK.md#running-benchmarks) before running the harness.
 
 ```bash
-# Run the full benchmark suite
-./benchmarks/run.sh
+./benchmarks/run.sh basic-ts
 ```
 
-This measures:
-1. **Cold start**: Time to start daemon + run tests
-2. **Warm run**: Time to run tests with warmed daemon
-3. **Memory usage**: Daemon and worker RSS
-4. **Jest comparison**: Side-by-side timing vs upstream Jest
+The harness checks test counts before timing cold and warm rjest, Jest with
+and without its transform cache, and any available Vitest and Bun baselines.
+The resulting `basic-ts.json` contains hyperfine samples and machine details.
+Linux results also report the warm daemon's RSS and the total with its workers.

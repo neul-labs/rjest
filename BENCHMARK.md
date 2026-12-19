@@ -100,19 +100,45 @@ To reduce memory when not actively testing:
 
 ## Running Benchmarks
 
+Use a clean checkout on Linux or macOS with Rust, Node.js 24 and hyperfine 1.21.
+The fixture installs replace their local `node_modules` directories.
+
 ```bash
-# Run the full benchmark suite
-./benchmarks/run.sh
+cargo build --release --locked
+cargo install hyperfine --version 1.21.0 --locked
+npm ci --prefix tests/fixtures/basic-ts --ignore-scripts
+npm ci --prefix tests/fixtures/large-suite --ignore-scripts
 
-# Or manually:
-# Cold start
-jest --daemon-stop
-time jest
-
-# Warm run (run twice, measure second)
-jest  # warmup
-time jest  # measure
+./benchmarks/run.sh basic-ts
+./benchmarks/run.sh large-suite
+./benchmarks/run.sh monorepo
 ```
+
+The default fixture is `basic-ts`. Each run writes `<fixture>.json` in the current
+directory. Pass a second argument to choose a different output file. To include
+Vitest and Bun, put `vitest` and `bun` on PATH. The harness reports missing tools
+and skips those baselines. The **Fixture benchmarks** workflow runs only on manual
+dispatch and uploads the three JSON files with both optional runners enabled.
+
+Before timing, every mode must pass the same positive number of tests. Jest uses
+SWC for `basic-ts`, Babel for `large-suite` and both package configs for `monorepo`
+with the Jest binary from `basic-ts`. Each runner uses the same test sources in
+temporary directories. For `basic-ts`, Jest and Bun use the checked-in Jest
+snapshots without the extra rjest keys. Vitest uses those same expected values
+with its own key separator and exposes `vi` as `jest` for mock calls.
+
+Hyperfine runs one warmup and five samples per command. The cold command stops
+the private rjest daemon before each sample, outside the timed interval. This
+measures daemon startup with persistent transforms still available. The warm
+command reuses that daemon. Jest runs with a primed transform cache and again
+with `--no-cache`. The harness limits rjest, Jest and Vitest to one test worker
+and runs `bun test` with its defaults.
+
+Each file contains hyperfine results, test count, tool versions, CPU model and
+logical core count. On Linux, `rssKiB.daemon` and `rssKiB.total` record resident
+memory for the daemon alone and with its workers after the warm test-count
+check. If unavailable, `rssKiB` is `null`. Hyperfine records per-command peak
+memory separately in `memory_usage_byte`. The figures above predate this harness.
 
 ## Environment
 
