@@ -262,8 +262,8 @@ function initSnapshotState(testPath, updateSnapshot) {
  */
 function parseSnapshotFile(content) {
   const snapshots = {};
-  // Match exports[`key`] = `value`;
-  const regex = /exports\[`([^`]+)`\]\s*=\s*`([\s\S]*?)`;/g;
+  // Consume escape pairs so a backtick in the value cannot end the snapshot.
+  const regex = /exports\[`([^`]+)`\]\s*=\s*`((?:[^`\\]|\\[\s\S])*)`;/g;
   let match;
   while ((match = regex.exec(content)) !== null) {
     const key = match[1];
