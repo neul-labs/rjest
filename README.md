@@ -117,9 +117,17 @@ See the [compatibility matrix](https://github.com/neul-labs/rjest/blob/main/docs
 # Fast, structured output for automated workflows
 npx rjest --onlyChanged --machine
 
+# Run just the tests that import this file, directly or transitively
+npx rjest --findRelatedTests src/checkout.ts
+
 # Filter by test name pattern
 npx rjest --testNamePattern="authentication" --json
 ```
+
+`--onlyChanged` uses files reported by Git. `--findRelatedTests` takes file paths instead.
+Both include changed tests themselves and follow local imports, re-exports and literal
+`require()` and `import()` calls through the project. Use the full suite for computed
+module names, package imports or custom aliases.
 
 ### Why agents benefit
 

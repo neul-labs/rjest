@@ -9,6 +9,7 @@ use tracing::{debug, info};
 /// Cached compiled patterns for JestConfig
 #[derive(Debug, Clone)]
 pub struct JestConfigPatterns {
+    pub test_match_compiled: Vec<Regex>,
     pub test_regex_compiled: Vec<Regex>,
     pub test_path_ignore_compiled: Vec<Regex>,
     pub coverage_path_ignore_compiled: Vec<Regex>,
@@ -128,6 +129,11 @@ impl JestConfig {
             .collect();
 
         self.patterns = Some(JestConfigPatterns {
+            test_match_compiled: self
+                .test_match
+                .iter()
+                .map(|p| crate::rjest_util::compile_glob(p))
+                .collect(),
             test_regex_compiled,
             test_path_ignore_compiled,
             coverage_path_ignore_compiled,
@@ -262,9 +268,9 @@ impl JestConfig {
             }
         }
 
-        // Check testMatch patterns using shared glob_match
-        for pattern in &self.test_match {
-            if crate::rjest_util::glob_match(pattern, &path_str) {
+        // Related-test queries refresh discovery, so compile globs once per config.
+        for pattern in &patterns.test_match_compiled {
+            if pattern.is_match(&path_str) {
                 return true;
             }
         }

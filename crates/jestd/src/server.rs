@@ -664,7 +664,7 @@ async fn execute_tests(request: &RunRequest, state: &Arc<DaemonState>) -> Result
     }
 
     // Delegate single-project execution
-    execute_single_project_tests(request, state).await
+    execute_single_project_tests(request, state, &project_root).await
 }
 
 /// Start a new watch session
@@ -1000,7 +1000,7 @@ async fn execute_multi_project_tests(
         };
 
         // Execute tests for this project
-        match execute_single_project_tests(&project_request, state).await {
+        match execute_single_project_tests(&project_request, state, root_dir).await {
             Ok(result) => {
                 total_passed_suites += result.num_passed_suites;
                 total_failed_suites += result.num_failed_suites;
@@ -1079,6 +1079,7 @@ async fn execute_multi_project_tests(
 async fn execute_single_project_tests(
     request: &RunRequest,
     state: &Arc<DaemonState>,
+    invocation_root: &Path,
 ) -> Result<RunResponse> {
     let start_time = Instant::now();
 
@@ -1090,6 +1091,7 @@ async fn execute_single_project_tests(
 
     // Discover test files
     let discovery = TestDiscovery::new((*config).clone());
+    let transformer = Transformer::new(&state.cache_dir)?;
     let test_files = if !request.flags.find_related_tests.is_empty() {
         let related: Vec<PathBuf> = request
             .flags
@@ -1097,17 +1099,10 @@ async fn execute_single_project_tests(
             .iter()
             .map(PathBuf::from)
             .collect();
-        discovery.find_related_tests(&related)?
+        discovery.find_related_tests(invocation_root, &related, &[], &transformer)?
     } else if request.flags.only_changed {
-        // Get changed files from git and find related tests
-        let changed_files = crate::git::get_changed_files(&project_root)?;
-        if changed_files.is_empty() {
-            info!("No changed files detected");
-            vec![]
-        } else {
-            let all_tests = discovery.find_tests_matching(&request.patterns)?;
-            crate::git::find_related_test_files(&changed_files, &all_tests)
-        }
+        let changed = crate::git::get_changed_files(invocation_root)?;
+        discovery.find_related_tests(invocation_root, &changed, &request.patterns, &transformer)?
     } else {
         discovery.find_tests_matching(&request.patterns)?
     };
@@ -1128,9 +1123,6 @@ async fn execute_single_project_tests(
             num_not_run_suites: 0,
         });
     }
-
-    // Create transformer
-    let transformer = Transformer::new(&state.cache_dir)?;
 
     // Transform test files in parallel
     let (transforms, transform_errors) = transform_test_files(&transformer, &test_files);
