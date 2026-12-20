@@ -7,6 +7,7 @@
  */
 
 const vm = require('vm');
+const { types } = require('util');
 const path = require('path');
 const fs = require('fs');
 const Module = require('module');
@@ -454,8 +455,11 @@ function createSimpleExpect() {
           if (typeof expected === 'string' && !error.message.includes(expected)) {
             throw new Error(`Expected error message to contain "${expected}" but got "${error.message}"`);
           }
-          if (expected instanceof RegExp && !expected.test(error.message)) {
-            throw new Error(`Expected error message to match ${expected} but got "${error.message}"`);
+          if (types.isRegExp(expected)) {
+            const message = typeof error?.message === 'string' ? error.message : String(error);
+            if (!expected.test(message)) {
+              throw new Error(`Expected error message to match ${expected} but got "${message}"`);
+            }
           }
         }
       },
