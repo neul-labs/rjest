@@ -64,7 +64,13 @@ Open an issue tagged `question` if you're unsure about:
 - Architecture or design decisions
 - Whether a feature is planned
 
-Reaching the maintainer privately: **me@dipankar.name**.
+For anything else, open an issue or start a thread in [Discussions](https://github.com/neul-labs/rjest/discussions). Security reports go through [private vulnerability reporting](https://github.com/neul-labs/rjest/security/advisories/new) (see `SECURITY.md`).
+
+## Releasing
+
+1. Move the `[Unreleased]` entries in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section, update the compare links at the bottom, and set the version in `Cargo.toml`.
+2. Tag `vX.Y.Z` and push the tag (`git tag vX.Y.Z && git push origin vX.Y.Z`).
+3. The publish workflow checks the tag against `Cargo.toml` and `CHANGELOG.md`, publishes the crates, builds the binaries, and creates the GitHub Release with that changelog section as its notes before npm, PyPI and Homebrew. If the section is missing, nothing is published.
 
 ## Roadmap, labels and mentorship
 
