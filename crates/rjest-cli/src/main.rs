@@ -34,7 +34,17 @@ fn main() -> Result<()> {
     run_tests(args)
 }
 
+fn daemon_coverage_warning(args: &Args) -> Option<&'static str> {
+    args.coverage.then_some(
+        "warning: --coverage is not supported by the rjest daemon yet. Rerun with --fallback-to-jest to collect coverage.",
+    )
+}
+
 fn run_tests(args: Args) -> Result<()> {
+    if let Some(warning) = daemon_coverage_warning(&args) {
+        eprintln!("{warning}");
+    }
+
     // Ensure daemon is running
     daemon::ensure_running()?;
 
@@ -268,6 +278,17 @@ mod tests {
 
     fn args(argv: &[&str]) -> Args {
         Args::try_parse_from(std::iter::once("jest").chain(argv.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn daemon_warns_only_when_coverage_is_requested() {
+        assert_eq!(daemon_coverage_warning(&args(&[])), None);
+        assert!(daemon_coverage_warning(&args(&["--coverage"])).is_some());
+        for mode in ["--json", "--machine", "--watch"] {
+            assert_eq!(daemon_coverage_warning(&args(&[mode])), None);
+            let warning = daemon_coverage_warning(&args(&["--coverage", mode])).unwrap();
+            assert!(warning.contains("--fallback-to-jest"));
+        }
     }
 
     #[test]

@@ -71,7 +71,7 @@ pub struct Args {
     #[arg(short = 'u', long = "updateSnapshot")]
     pub update_snapshots: bool,
 
-    /// Collect test coverage
+    /// Collect coverage with --fallback-to-jest (unsupported by the rjest daemon)
     #[arg(long)]
     pub coverage: bool,
 

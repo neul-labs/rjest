@@ -124,14 +124,14 @@ rjest -w 4
 
 ### `--coverage`
 
-Collect Istanbul-compatible coverage via SWC instrumentation. Coverage is
-roadmap status "Planned" in the [compatibility matrix][compat] — for any
-project that hits unsupported reporters, combine with `--fallback-to-jest`.
+For daemon runs, the CLI prints one warning to stderr and continues without
+collecting coverage. This leaves `--json` and `--machine` output unchanged.
+To collect coverage, forward the flag to Jest:
 
 [compat]: https://github.com/neul-labs/rjest/blob/main/docs/compatibility.md
 
 ```bash
-rjest --coverage
+rjest --coverage --fallback-to-jest
 ```
 
 ### `--updateSnapshot`, `-u`
@@ -365,8 +365,8 @@ rjest --json > test-results.json
 # Fail fast on first failure
 rjest --bail
 
-# Coverage with a stop-the-daemon at the end to free RAM
-rjest --coverage && rjest --daemon-stop
+# Collect coverage with upstream Jest
+rjest --coverage --fallback-to-jest
 ```
 
 ### Local development
