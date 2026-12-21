@@ -63,7 +63,7 @@ Measured on the 136-test TypeScript fixture in `tests/fixtures/basic-ts` (see [B
 
 - **~95x faster warm runs than a fresh Jest run** — amortized config parsing, transform caching, and worker pooling
 - **Zero config** — reads `jest.config.js`, `jest.config.ts`, or `package.json` Jest settings automatically
-- **Drop-in replacement** — same CLI flags, test syntax, matchers, snapshots, and coverage
+- **Drop-in replacement** — same CLI flags, test syntax, matchers, and snapshots
 - **Built for AI agents** — `--json` and `--machine` flags provide structured, parse-friendly output
 - **Persistent caching** — SWC transforms cached on disk via `sled`; survive daemon restarts
 
@@ -107,7 +107,7 @@ npx rjest --daemon-restart
 - **Platforms**: macOS (Intel & Apple Silicon), Linux (x86_64 & aarch64), Windows (x86_64)
 - **Config files**: `jest.config.js`, `jest.config.ts`, `jest.config.mjs`, `package.json`
 - **Matchers**: `toBe`, `toEqual`, `toThrow`, `toHaveBeenCalled`, `resolves`, `rejects`, etc.
-- **Features**: snapshots, fake timers, `jest.fn()`, `jest.mock()`, coverage (Istanbul), watch mode
+- **Features**: snapshots, fake timers, `jest.fn()`, `jest.mock()`, coverage (via `--fallback-to-jest`), watch mode
 
 See the [compatibility matrix](https://github.com/neul-labs/rjest/blob/main/docs/compatibility.md) for full details.
 

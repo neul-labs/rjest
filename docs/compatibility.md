@@ -30,7 +30,7 @@
 - **Module system:** Both CommonJS and ESM modules run inside persistent Node workers to preserve Jest semantics around hoisting, mocks, and globals.
 - **Mocking:** Manual `jest.mock`, `jest.spyOn`, and fake timers behave the same because the workers preload Jest-compatible runtime libraries. Advanced automocking is a roadmap item; until then, the CLI warns if a project enables strict automocking modes.
 - **Snapshots:** Snapshot files are read and written in the standard Jest format. Tools like `jest -u` continue to behave the same because `rjest` implements the same update flow via the daemon.
-- **Coverage:** SWC-powered instrumentation produces Istanbul-compatible output that feeds existing reporters and CI integrations.
+- **Coverage:** The daemon does not collect coverage yet. Use `--coverage --fallback-to-jest` to collect it with Jest.
 
 ## Fallback workflow
 
