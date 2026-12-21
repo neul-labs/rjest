@@ -32,7 +32,7 @@ notify = { workspace = true }
 glob = { workspace = true }
 regex = "1"
 walkdir = "2"
-dirs = "5"
+dirs = "7"
 uuid = { version = "1", features = ["v4"] }
 rayon = { workspace = true }
 lru = { workspace = true }
