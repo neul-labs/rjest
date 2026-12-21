@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `--passWithNoTests`; without it, a run that finds no tests exits with code 1, as in Jest ([#18](https://github.com/neul-labs/rjest/pull/18)).
+
+### Changed
+- Changed and related test selection follows local imports ([#29](https://github.com/neul-labs/rjest/pull/29)).
+- Daemon runs warn that `--coverage` is not supported instead of ignoring it silently ([#37](https://github.com/neul-labs/rjest/pull/37)).
+
+### Fixed
+- `--bail` and the config's `bail` are honoured by the daemon ([#27](https://github.com/neul-labs/rjest/pull/27)).
+- Snapshot values containing escaped backticks are read correctly ([#31](https://github.com/neul-labs/rjest/pull/31)).
+- The standalone `toThrow` matcher checks regexes created in the test VM ([#36](https://github.com/neul-labs/rjest/pull/36)).
+- `jest --help` points to the real project URL ([#12](https://github.com/neul-labs/rjest/pull/12)).
+
 ## [0.1.3] - 2026-05-15
 
 ### Added
@@ -67,3 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Worker pool for parallel test execution using Node.js child processes.
 - CLI shim compatible with common Jest flags (`--watch`, `--coverage`, `--runInBand`, etc.).
 - Multi-platform support: Linux (x86_64, aarch64), macOS (x86_64, arm64), Windows (x86_64).
+
+[Unreleased]: https://github.com/neul-labs/rjest/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/neul-labs/rjest/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/neul-labs/rjest/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/neul-labs/rjest/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/neul-labs/rjest/releases/tag/v0.1.0
