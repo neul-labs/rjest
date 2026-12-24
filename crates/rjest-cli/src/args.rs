@@ -2,6 +2,21 @@ use anyhow::Result;
 use clap::Parser;
 use rjest_protocol::{RunFlags, RunRequest};
 
+fn parse_max_workers(value: &str) -> Result<u32, String> {
+    if let Some(percent) = value.strip_suffix('%') {
+        let percent: u32 = percent
+            .parse()
+            .map_err(|_| format!("invalid maxWorkers percentage: {value}"))?;
+        let cpus = std::thread::available_parallelism()
+            .map(|count| count.get() as u32)
+            .unwrap_or(1);
+        return Ok(((cpus * percent + 99) / 100).max(1));
+    }
+    value
+        .parse()
+        .map_err(|_| format!("invalid maxWorkers value: {value}"))
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "jest",
@@ -51,8 +66,8 @@ pub struct Args {
     #[arg(long)]
     pub verbose: bool,
 
-    /// Specifies the maximum number of workers
-    #[arg(short = 'w', long = "maxWorkers")]
+    /// Specifies the maximum number of workers (number or percentage)
+    #[arg(short = 'w', long = "maxWorkers", value_parser = parse_max_workers)]
     pub max_workers: Option<u32>,
 
     /// Path to Jest configuration file
@@ -266,6 +281,9 @@ mod tests {
     fn max_workers() {
         assert_eq!(flags(&["--maxWorkers", "4"]).max_workers, Some(4));
         assert_eq!(flags(&["-w", "2"]).max_workers, Some(2));
+        assert_eq!(flags(&["--maxWorkers", "100%"]).max_workers, Some(std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1)));
+        assert!(flags(&["--maxWorkers", "50%"]).max_workers.unwrap() >= 1);
+        assert!(std::panic::catch_unwind(|| flags(&["--maxWorkers", "abc"])).is_err());
     }
 
     #[test]
