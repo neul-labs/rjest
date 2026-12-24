@@ -78,8 +78,12 @@ fn print_file_result(result: &TestFileResult, verbose: bool) {
     }
 }
 
-fn print_failure(path: &str, test: &TestResult) {
-    println!("  \x1b[31m● {} > {}\x1b[0m", path, test.name);
+fn failure_header(test: &TestResult) -> String {
+    format!("● {}", test.name.replace(" > ", " › "))
+}
+
+fn print_failure(_path: &str, test: &TestResult) {
+    println!("  \x1b[31m{}\x1b[0m", failure_header(test));
     println!();
 
     if let Some(ref error) = test.error {
@@ -230,6 +234,17 @@ mod tests {
             bailed,
             num_not_run_suites: not_run,
         }
+    }
+
+    #[test]
+    fn failure_header_uses_jest_separator_without_path() {
+        let test = TestResult {
+            name: "math > adds numbers".into(),
+            status: TestStatus::Failed,
+            duration_ms: 0,
+            error: None,
+        };
+        assert_eq!(failure_header(&test), "● math › adds numbers");
     }
 
     #[test]
