@@ -12,6 +12,7 @@ cargo clippy --all-features --all-targets -- -D warnings  # lint; warnings are e
 cargo doc --no-deps --all-features
 cargo test --all-features --workspace --lib --bins        # what CI runs
 cargo build --release --all-features                      # produces target/release/jest and target/release/jestd
+node --test crates/rjest-runtime/test/*.cjs               # rjest-runtime JavaScript tests
 ```
 
 Integration tests in `crates/jestd/tests/` are currently all `#[ignore]`d (see the board). Run one file with `cargo test -p jestd --test daemon_startup -- --ignored`.
