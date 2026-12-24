@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Snapshot values containing escaped backticks are read correctly ([#31](https://github.com/neul-labs/rjest/pull/31)).
 - The standalone `toThrow` matcher checks regexes created in the test VM ([#36](https://github.com/neul-labs/rjest/pull/36)).
 - `jest --help` points to the real project URL ([#12](https://github.com/neul-labs/rjest/pull/12)).
+- `moduleNameMapper` now maps the whole module path (fixes CSS stubs such as `identity-obj-proxy`).
 
 ## [0.1.3] - 2026-05-15
 
