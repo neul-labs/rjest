@@ -223,6 +223,8 @@ let snapshotState = {
   updated: 0,
   matched: 0,
   unmatched: 0,
+  removed: 0,
+  checked: new Set(),
 };
 
 /**
@@ -245,6 +247,8 @@ function initSnapshotState(testPath, updateSnapshot) {
     updated: 0,
     matched: 0,
     unmatched: 0,
+    removed: 0,
+    checked: new Set(),
   };
 
   // Load existing snapshots
@@ -300,6 +304,7 @@ function getSnapshotKey(hint) {
  */
 function matchSnapshot(actual, hint) {
   const key = getSnapshotKey(hint);
+  snapshotState.checked.add(key);
   const serialized = serializeSnapshot(actual);
   const existing = snapshotState.snapshots[key];
 
@@ -358,6 +363,13 @@ function saveSnapshots() {
   let content = '// Jest Snapshot v1, https://goo.gl/fbAQLP\n\n';
 
   const sortedKeys = Object.keys(snapshotState.snapshots).sort();
+  if (sortedKeys.length === 0) {
+    if (fs.existsSync(snapshotState.snapshotPath)) {
+      fs.unlinkSync(snapshotState.snapshotPath);
+    }
+    snapshotState.dirty = false;
+    return;
+  }
   for (const key of sortedKeys) {
     const value = snapshotState.snapshots[key];
     // Escape backticks and backslashes
@@ -372,12 +384,26 @@ function saveSnapshots() {
 /**
  * Get snapshot summary for test results
  */
+function finalizeSnapshots() {
+  if (!snapshotState.snapshotPath || currentConfig?.test_name_pattern) return;
+  for (const key of Object.keys(snapshotState.snapshots)) {
+    if (snapshotState.checked.has(key)) continue;
+    snapshotState.removed++;
+    if (snapshotState.updateSnapshot) {
+      delete snapshotState.snapshots[key];
+      snapshotState.dirty = true;
+    }
+  }
+}
+
 function getSnapshotSummary() {
   return {
     added: snapshotState.added,
     updated: snapshotState.updated,
     matched: snapshotState.matched,
     unmatched: snapshotState.unmatched,
+    removed: snapshotState.removed,
+    unchecked: 0,
   };
 }
 
@@ -1317,6 +1343,7 @@ async function runTestFile(request) {
   }
 
   // Save any new/updated snapshots
+  finalizeSnapshots();
   saveSnapshots();
 
   const duration = Date.now() - startTime;

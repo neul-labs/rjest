@@ -165,6 +165,9 @@ fn print_summary(response: &RunResponse) {
         if snap.unmatched > 0 {
             parts.push(format!("\x1b[31m{} failed\x1b[0m", snap.unmatched));
         }
+        if snap.removed > 0 {
+            parts.push(format!("{} obsolete", snap.removed));
+        }
         if !parts.is_empty() {
             println!("Snapshots:   {}", parts.join(", "));
         }
