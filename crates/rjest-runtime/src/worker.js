@@ -1165,10 +1165,27 @@ jestGlobals.describe.each = function(cases) {
 };
 
 function formatError(e) {
+  let location = null;
+  if (e.stack && currentTestFile) {
+    for (const frame of String(e.stack).split('\n')) {
+      const index = frame.indexOf(currentTestFile);
+      if (index === -1) continue;
+      const match = frame.slice(index + currentTestFile.length).match(/^:(\d+)(?::(\d+))?/);
+      if (match) {
+        location = {
+          file: currentTestFile,
+          line: Number(match[1]),
+          column: match[2] ? Number(match[2]) : null,
+        };
+        break;
+      }
+    }
+  }
   return {
     message: e.message || String(e),
     stack: e.stack || null,
     diff: e.matcherResult?.message || null,
+    location,
   };
 }
 

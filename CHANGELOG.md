@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Failures now include the file and line of the failing assertion.
 - `--passWithNoTests`; without it, a run that finds no tests exits with code 1, as in Jest ([#18](https://github.com/neul-labs/rjest/pull/18)).
 
 ### Changed
