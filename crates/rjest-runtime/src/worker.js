@@ -390,9 +390,25 @@ try {
   expect = createSimpleExpect();
 }
 
+let activeAssertionState = null;
+const customMatchers = {};
+
+function validateAssertionState(state) {
+  if (!state) return;
+  if (state.expected !== null && state.count !== state.expected) {
+    throw new Error(`Expected ${state.expected} assertions but got ${state.count}`);
+  }
+  if (state.requireAny && state.count === 0) {
+    throw new Error('Expected at least one assertion to be called');
+  }
+}
+
 function createSimpleExpect() {
-  return function expect(actual) {
-    return {
+  function expect(actual) {
+    if (activeAssertionState) {
+      activeAssertionState.count += 1;
+    }
+    const matchers = {
       toBe(expected) {
         if (actual !== expected) {
           throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
@@ -684,7 +700,42 @@ function createSimpleExpect() {
         },
       },
     };
+    for (const [name, matcher] of Object.entries(customMatchers)) {
+      matchers[name] = (...args) => {
+        const result = matcher.call({
+          isNot: false,
+          equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+          utils: {},
+        }, actual, ...args);
+        if (!result || !result.pass) {
+          const message = typeof result?.message === 'function' ? result.message() : result?.message;
+          throw new Error(message || `Custom matcher ${name} failed`);
+        }
+      };
+      matchers.not[name] = (...args) => {
+        const result = matcher.call({
+          isNot: true,
+          equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+          utils: {},
+        }, actual, ...args);
+        if (!result || result.pass) {
+          const message = typeof result?.message === 'function' ? result.message() : result?.message;
+          throw new Error(message || `Custom matcher ${name} unexpectedly passed`);
+        }
+      };
+    }
+    return matchers;
+  }
+  expect.extend = (definitions) => {
+    Object.assign(customMatchers, definitions);
   };
+  expect.assertions = (n) => {
+    if (activeAssertionState) activeAssertionState.expected = n;
+  };
+  expect.hasAssertions = () => {
+    if (activeAssertionState) activeAssertionState.requireAny = true;
+  };
+  return expect;
 }
 
 // Fake timers implementation
@@ -862,12 +913,17 @@ const jestGlobals = {
     };
 
     try {
+      const assertionState = { count: 0, expected: null, requireAny: false };
+      const previousAssertionState = activeAssertionState;
+      activeAssertionState = assertionState;
+
       // Run beforeEach hooks
       for (const hook of hooks.beforeEach) {
         hook();
       }
 
       const maybePromise = fn();
+      activeAssertionState = previousAssertionState;
 
       if (maybePromise && typeof maybePromise.then === 'function') {
         // Async test - we need to handle this properly
@@ -899,8 +955,12 @@ const jestGlobals = {
 
         // We can't properly await here in sync context, so mark as pending
         // and the main loop will handle async tests specially
-        result._promise = maybePromise;
+        result._promise = maybePromise.then(() => {
+          validateAssertionState(assertionState);
+        });
         result._timeout = timeout;
+      } else {
+        validateAssertionState(assertionState);
       }
 
       result.duration_ms = Date.now() - startTime;
