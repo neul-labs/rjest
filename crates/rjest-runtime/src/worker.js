@@ -207,6 +207,7 @@ installRequireHook();
 
 // Test state
 let currentTestFile = null;
+let defaultTestTimeout = 5000;
 let testResults = [];
 let currentDescribe = [];
 let hooks = { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
@@ -827,7 +828,8 @@ const jestGlobals = {
     currentDescribe.pop();
   },
 
-  test(name, fn, timeout = 5000) {
+  test(name, fn, timeout) {
+    timeout = timeout ?? defaultTestTimeout;
     const fullName = [...currentDescribe, name].join(' > ');
     const startTime = Date.now();
 
@@ -941,6 +943,9 @@ const jestGlobals = {
   expect,
 
   jest: {
+    setTimeout(ms) {
+      defaultTestTimeout = ms;
+    },
     fn(impl) {
       const mockFn = function (...args) {
         mockFn.mock.calls.push(args);
@@ -1219,6 +1224,7 @@ async function runTestFile(request) {
 
   currentTestFile = testPath;
   currentConfig = config;
+  defaultTestTimeout = 5000;
   testResults = [];
   currentDescribe = [];
   hooks = { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
