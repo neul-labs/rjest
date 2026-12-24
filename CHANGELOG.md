@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `--detectOpenHandles`, `--forceExit` and `--logHeapUsage` are now accepted.
 - `--passWithNoTests`; without it, a run that finds no tests exits with code 1, as in Jest ([#18](https://github.com/neul-labs/rjest/pull/18)).
 
 ### Changed

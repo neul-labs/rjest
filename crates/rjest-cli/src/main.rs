@@ -40,8 +40,25 @@ fn daemon_coverage_warning(args: &Args) -> Option<&'static str> {
     )
 }
 
+fn daemon_flag_warnings(args: &Args) -> Vec<&'static str> {
+    if args.json || args.machine {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    if args.detect_open_handles {
+        warnings.push("warning: --detectOpenHandles is not implemented yet.");
+    }
+    if args.log_heap_usage {
+        warnings.push("warning: --logHeapUsage is not implemented yet.");
+    }
+    warnings
+}
+
 fn run_tests(args: Args) -> Result<()> {
     if let Some(warning) = daemon_coverage_warning(&args) {
+        eprintln!("{warning}");
+    }
+    for warning in daemon_flag_warnings(&args) {
         eprintln!("{warning}");
     }
 
@@ -227,6 +244,15 @@ mod fallback {
         if args.coverage {
             cmd.arg("--coverage");
         }
+        if args.detect_open_handles {
+            cmd.arg("--detectOpenHandles");
+        }
+        if args.force_exit {
+            cmd.arg("--forceExit");
+        }
+        if args.log_heap_usage {
+            cmd.arg("--logHeapUsage");
+        }
         if args.update_snapshots {
             cmd.arg("-u");
         }
@@ -278,6 +304,14 @@ mod tests {
 
     fn args(argv: &[&str]) -> Args {
         Args::try_parse_from(std::iter::once("jest").chain(argv.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn daemon_warns_for_unimplemented_lifecycle_flags() {
+        let warnings = daemon_flag_warnings(&args(&["--detectOpenHandles", "--logHeapUsage"]));
+        assert_eq!(warnings.len(), 2);
+        assert!(daemon_flag_warnings(&args(&["--forceExit"])).is_empty());
+        assert!(daemon_flag_warnings(&args(&["--json", "--detectOpenHandles"])).is_empty());
     }
 
     #[test]

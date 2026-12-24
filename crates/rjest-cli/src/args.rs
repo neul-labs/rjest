@@ -75,6 +75,18 @@ pub struct Args {
     #[arg(long)]
     pub coverage: bool,
 
+    /// Accepted for compatibility with Jest (no effect in daemon mode)
+    #[arg(long = "detectOpenHandles")]
+    pub detect_open_handles: bool,
+
+    /// Accepted for compatibility with Jest (daemon exits after reporting)
+    #[arg(long = "forceExit")]
+    pub force_exit: bool,
+
+    /// Accepted for compatibility with Jest (no effect in daemon mode)
+    #[arg(long = "logHeapUsage")]
+    pub log_heap_usage: bool,
+
     /// Run only tests matching this pattern
     #[arg(short = 't', long = "testNamePattern")]
     pub test_name_pattern: Option<String>,
@@ -300,6 +312,20 @@ mod tests {
     fn update_snapshots() {
         assert!(flags(&["--updateSnapshot"]).update_snapshots);
         assert!(flags(&["-u"]).update_snapshots);
+    }
+
+    #[test]
+    fn common_jest_lifecycle_flags_are_accepted() {
+        let args = Args::try_parse_from([
+            "jest",
+            "--forceExit",
+            "--detectOpenHandles",
+            "--logHeapUsage",
+        ])
+        .unwrap();
+        assert!(args.force_exit);
+        assert!(args.detect_open_handles);
+        assert!(args.log_heap_usage);
     }
 
     #[test]

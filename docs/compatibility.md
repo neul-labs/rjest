@@ -56,6 +56,9 @@
 | `--onlyChanged`, `-o` | 3 | **Done** | Run tests affected by Git changes |
 | `--findRelatedTests` | 3 | **Done** | Follow local imports and literal requires transitively |
 | `--coverage` | 4 | Planned | Collect coverage |
+| `--detectOpenHandles` | 4 | Accepted | Accepted; no effect in daemon mode yet |
+| `--forceExit` | 4 | Accepted | Accepted; daemon exits after reporting |
+| `--logHeapUsage` | 4 | Accepted | Accepted; no effect in daemon mode yet |
 | `-u`, `--updateSnapshot` | 4 | **Done** | Update snapshots |
 | `--env` | 4 | Planned | Test environment |
 | `--reporters` | 4 | Planned | Custom reporters |
