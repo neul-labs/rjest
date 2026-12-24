@@ -390,6 +390,51 @@ try {
   expect = createSimpleExpect();
 }
 
+
+function deepStrictEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if ((i in a) !== (i in b) || !deepStrictEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  if (typeof a === 'object') {
+    if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    for (const key of keysA) {
+      if (!Object.prototype.hasOwnProperty.call(b, key) || !deepStrictEqual(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function matchesObjectSubset(actual, expected) {
+  if (Array.isArray(expected)) {
+    return Array.isArray(actual) && actual.length === expected.length &&
+      expected.every((item, i) => matchesObjectSubset(actual[i], item));
+  }
+  if (expected instanceof Date) {
+    return actual instanceof Date && actual.getTime() === expected.getTime();
+  }
+  if (expected && typeof expected === 'object') {
+    if (!actual || typeof actual !== 'object') return false;
+    return Object.keys(expected).every(key =>
+      Object.prototype.hasOwnProperty.call(actual, key) &&
+      matchesObjectSubset(actual[key], expected[key])
+    );
+  }
+  return Object.is(actual, expected);
+}
+
 function createSimpleExpect() {
   return function expect(actual) {
     return {
@@ -401,6 +446,16 @@ function createSimpleExpect() {
       toEqual(expected) {
         if (JSON.stringify(actual) !== JSON.stringify(expected)) {
           throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
+        }
+      },
+      toStrictEqual(expected) {
+        if (!deepStrictEqual(actual, expected)) {
+          throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
+        }
+      },
+      toMatchObject(expected) {
+        if (!matchesObjectSubset(actual, expected)) {
+          throw new Error(`Expected object to match ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
         }
       },
       toBeTruthy() {
@@ -594,6 +649,16 @@ function createSimpleExpect() {
         toEqual(expected) {
           if (JSON.stringify(actual) === JSON.stringify(expected)) {
             throw new Error(`Expected not equal to ${JSON.stringify(expected)}`);
+          }
+        },
+        toStrictEqual(expected) {
+          if (deepStrictEqual(actual, expected)) {
+            throw new Error(`Expected not to strictly equal ${JSON.stringify(expected)}`);
+          }
+        },
+        toMatchObject(expected) {
+          if (matchesObjectSubset(actual, expected)) {
+            throw new Error(`Expected object not to match ${JSON.stringify(expected)}`);
           }
         },
         toBeNull() {
