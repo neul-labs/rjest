@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--passWithNoTests`; without it, a run that finds no tests exits with code 1, as in Jest ([#18](https://github.com/neul-labs/rjest/pull/18)).
 
 ### Changed
+- `verbose: true` in the Jest config now shows per-test results.
 - Changed and related test selection follows local imports ([#29](https://github.com/neul-labs/rjest/pull/29)).
 - Daemon runs warn that `--coverage` is not supported instead of ignoring it silently ([#37](https://github.com/neul-labs/rjest/pull/37)).
 

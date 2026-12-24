@@ -1059,6 +1059,10 @@ async fn execute_multi_project_tests(
         total_passed_tests, total_failed_tests, duration_ms
     );
 
+    let config_verbose = state
+        .get_or_load_config(root_dir)
+        .map(|config| config.verbose)
+        .unwrap_or(false);
     Ok(RunResponse {
         success,
         num_passed_suites: total_passed_suites,
@@ -1072,6 +1076,7 @@ async fn execute_multi_project_tests(
         snapshot_summary,
         bailed,
         num_not_run_suites: total_not_run_suites,
+        verbose: request.flags.verbose || config_verbose || all_test_results.len() == 1,
     })
 }
 
@@ -1121,6 +1126,7 @@ async fn execute_single_project_tests(
             snapshot_summary: None,
             bailed: false,
             num_not_run_suites: 0,
+            verbose: request.flags.verbose || config.verbose,
         });
     }
 
@@ -1195,6 +1201,7 @@ async fn execute_single_project_tests(
 
     let snapshot_summary = aggregated.build_snapshot_summary();
 
+    let ran_one_file = aggregated.test_results.len() == 1;
     Ok(RunResponse {
         success: aggregated.success(),
         num_passed_suites: aggregated.num_passed_suites,
@@ -1208,6 +1215,7 @@ async fn execute_single_project_tests(
         snapshot_summary,
         bailed: aggregated.bailed,
         num_not_run_suites: aggregated.num_not_run_suites,
+        verbose: request.flags.verbose || config.verbose || ran_one_file,
     })
 }
 

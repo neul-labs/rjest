@@ -213,6 +213,9 @@ pub struct RunResponse {
     /// Number of test files that were not run because the run stopped early
     #[serde(default)]
     pub num_not_run_suites: u32,
+    /// Whether per-test lines should be printed
+    #[serde(default)]
+    pub verbose: bool,
 }
 
 /// Results for a single test file
@@ -462,5 +465,6 @@ mod tests {
         .unwrap();
         assert!(!response.bailed);
         assert_eq!(response.num_not_run_suites, 0);
+        assert!(!response.verbose);
     }
 }

@@ -8,7 +8,7 @@ pub fn render(response: &RunResponse, args: &Args) -> Result<()> {
     if args.json || args.machine {
         render_json(response)?;
     } else {
-        render_human(response, args.verbose)?;
+        render_human(response, args.verbose || response.verbose)?;
     }
     Ok(())
 }
@@ -229,6 +229,7 @@ mod tests {
             snapshot_summary: None,
             bailed,
             num_not_run_suites: not_run,
+            verbose: false,
         }
     }
 

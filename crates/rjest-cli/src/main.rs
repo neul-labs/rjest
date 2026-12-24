@@ -273,6 +273,7 @@ mod tests {
             snapshot_summary: None,
             bailed: false,
             num_not_run_suites: 0,
+            verbose: false,
         }
     }
 
