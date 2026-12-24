@@ -390,8 +390,46 @@ try {
   expect = createSimpleExpect();
 }
 
+
+function equalsWithMatchers(actual, expected) {
+  if (expected && typeof expected.asymmetricMatch === 'function') {
+    return expected.asymmetricMatch(actual);
+  }
+  if (actual && typeof actual.asymmetricMatch === 'function') {
+    return actual.asymmetricMatch(expected);
+  }
+  if (Array.isArray(actual) || Array.isArray(expected)) {
+    return Array.isArray(actual) && Array.isArray(expected) && actual.length === expected.length &&
+      expected.every((value, index) => equalsWithMatchers(actual[index], value));
+  }
+  if (actual && expected && typeof actual === 'object' && typeof expected === 'object') {
+    const actualKeys = Object.keys(actual);
+    const expectedKeys = Object.keys(expected);
+    if (actualKeys.length !== expectedKeys.length) return false;
+    return expectedKeys.every(key =>
+      Object.prototype.hasOwnProperty.call(actual, key) && equalsWithMatchers(actual[key], expected[key])
+    );
+  }
+  return Object.is(actual, expected) || JSON.stringify(actual) === JSON.stringify(expected);
+}
+
+function anyMatcher(sample) {
+  return {
+    asymmetricMatch(other) {
+      if (sample === String) return typeof other === 'string' || other instanceof String;
+      if (sample === Number) return typeof other === 'number' || other instanceof Number;
+      if (sample === Boolean) return typeof other === 'boolean' || other instanceof Boolean;
+      if (sample === Function) return typeof other === 'function';
+      if (sample === Object) return other !== null && typeof other === 'object';
+      if (sample === Symbol) return typeof other === 'symbol';
+      if (sample === BigInt) return typeof other === 'bigint';
+      return other instanceof sample;
+    },
+  };
+}
+
 function createSimpleExpect() {
-  return function expect(actual) {
+  const expectFn = function expect(actual) {
     return {
       toBe(expected) {
         if (actual !== expected) {
@@ -399,7 +437,7 @@ function createSimpleExpect() {
         }
       },
       toEqual(expected) {
-        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        if (!equalsWithMatchers(actual, expected)) {
           throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
         }
       },
@@ -529,7 +567,7 @@ function createSimpleExpect() {
         if (!Array.isArray(actual)) {
           throw new Error('toContainEqual expects an array');
         }
-        const found = actual.some(item => JSON.stringify(item) === JSON.stringify(expected));
+        const found = actual.some(item => equalsWithMatchers(item, expected));
         if (!found) {
           throw new Error(`Expected array to contain equal to ${JSON.stringify(expected)}`);
         }
@@ -548,9 +586,7 @@ function createSimpleExpect() {
         if (!actual.mock) {
           throw new Error('Expected a mock function');
         }
-        const found = actual.mock.calls.some(call =>
-          JSON.stringify(call) === JSON.stringify(args)
-        );
+        const found = actual.mock.calls.some(call => equalsWithMatchers(call, args));
         if (!found) {
           throw new Error(`Expected mock to have been called with ${JSON.stringify(args)}`);
         }
@@ -592,7 +628,7 @@ function createSimpleExpect() {
           }
         },
         toEqual(expected) {
-          if (JSON.stringify(actual) === JSON.stringify(expected)) {
+          if (equalsWithMatchers(actual, expected)) {
             throw new Error(`Expected not equal to ${JSON.stringify(expected)}`);
           }
         },
@@ -647,7 +683,7 @@ function createSimpleExpect() {
         },
         toContainEqual(expected) {
           if (Array.isArray(actual)) {
-            const found = actual.some(item => JSON.stringify(item) === JSON.stringify(expected));
+            const found = actual.some(item => equalsWithMatchers(item, expected));
             if (found) {
               throw new Error(`Expected array not to contain equal to ${JSON.stringify(expected)}`);
             }
@@ -685,6 +721,35 @@ function createSimpleExpect() {
       },
     };
   };
+  expectFn.any = anyMatcher;
+  expectFn.anything = () => ({ asymmetricMatch: actual => actual !== null && actual !== undefined });
+  expectFn.objectContaining = expected => ({
+    asymmetricMatch: actual => actual !== null && typeof actual === 'object' &&
+      Object.keys(expected).every(key => Object.prototype.hasOwnProperty.call(actual, key) &&
+        equalsWithMatchers(actual[key], expected[key])),
+  });
+  expectFn.arrayContaining = expected => ({
+    asymmetricMatch: actual => Array.isArray(actual) &&
+      expected.every(item => actual.some(value => equalsWithMatchers(value, item))),
+  });
+  expectFn.stringContaining = substring => ({
+    asymmetricMatch: actual => typeof actual === 'string' && actual.includes(substring),
+  });
+  expectFn.stringMatching = pattern => ({
+    asymmetricMatch: actual => {
+      if (typeof actual !== 'string') return false;
+      const regex = typeof pattern === 'string' ? new RegExp(pattern) : pattern;
+      return regex.test(actual);
+    },
+  });
+  const negated = matcher => ({ asymmetricMatch: actual => !matcher.asymmetricMatch(actual) });
+  expectFn.not = {
+    objectContaining: expected => negated(expectFn.objectContaining(expected)),
+    arrayContaining: expected => negated(expectFn.arrayContaining(expected)),
+    stringContaining: substring => negated(expectFn.stringContaining(substring)),
+    stringMatching: pattern => negated(expectFn.stringMatching(pattern)),
+  };
+  return expectFn;
 }
 
 // Fake timers implementation
