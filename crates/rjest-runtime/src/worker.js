@@ -568,16 +568,17 @@ function createSimpleExpect() {
         }
       },
       toMatchInlineSnapshot(inlineSnapshot) {
+        if (inlineSnapshot === undefined) {
+          // Recording the snapshot would need source code rewriting, as Jest does
+          throw new Error(
+            'rjest does not write inline snapshots yet; run once with --fallback-to-jest -u to record it'
+          );
+        }
+
         const serialized = serializeSnapshot(actual);
         // Normalize whitespace for comparison
         const normalizedActual = serialized.trim();
         const normalizedExpected = (inlineSnapshot || '').trim();
-
-        if (inlineSnapshot === undefined) {
-          // No inline snapshot provided - this would need source code rewriting
-          // For now, just pass (Jest would update the source file)
-          return;
-        }
 
         if (normalizedActual !== normalizedExpected) {
           throw new Error(

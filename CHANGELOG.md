@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Daemon runs warn that `--coverage` is not supported instead of ignoring it silently ([#37](https://github.com/neul-labs/rjest/pull/37)).
 
 ### Fixed
+- `toMatchInlineSnapshot()` with no recorded snapshot now fails with an explanation instead of passing.
 - `--bail` and the config's `bail` are honoured by the daemon ([#27](https://github.com/neul-labs/rjest/pull/27)).
 - Snapshot values containing escaped backticks are read correctly ([#31](https://github.com/neul-labs/rjest/pull/31)).
 - The standalone `toThrow` matcher checks regexes created in the test VM ([#36](https://github.com/neul-labs/rjest/pull/36)).

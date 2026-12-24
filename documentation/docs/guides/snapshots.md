@@ -84,6 +84,9 @@ test('simple value', () => {
 });
 ```
 
+rjest does not write inline snapshots yet: `toMatchInlineSnapshot()` without an
+argument fails instead of filling in the snapshot.
+
 ## What to Snapshot
 
 ### Good Candidates
