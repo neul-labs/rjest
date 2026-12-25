@@ -99,6 +99,14 @@ pub struct Args {
     #[arg(long = "fallback-to-jest")]
     pub fallback_to_jest: bool,
 
+    /// Force color output
+    #[arg(long, conflicts_with = "no_colors")]
+    pub colors: bool,
+
+    /// Disable color output
+    #[arg(long = "no-colors")]
+    pub no_colors: bool,
+
     /// Show daemon status
     #[arg(long = "daemon-status")]
     pub daemon_status: bool,
