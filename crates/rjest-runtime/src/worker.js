@@ -484,7 +484,7 @@ function show(value) {
 
 function createSimpleExpect() {
   return function expect(actual) {
-    return {
+    const matchers = {
       toBe(expected) {
         if (actual !== expected) {
           throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
@@ -647,6 +647,61 @@ function createSimpleExpect() {
           throw new Error(`Expected mock to have been called with ${show(args)}`);
         }
       },
+      toHaveBeenLastCalledWith(...args) {
+        if (!actual.mock || actual.mock.calls.length === 0) {
+          throw new Error('Expected mock function to have been called');
+        }
+        const call = actual.mock.calls[actual.mock.calls.length - 1];
+        if (JSON.stringify(call) !== JSON.stringify(args)) {
+          throw new Error(`Expected last call to be ${JSON.stringify(args)} but got ${JSON.stringify(call)}`);
+        }
+      },
+      toHaveBeenNthCalledWith(n, ...args) {
+        if (!actual.mock || actual.mock.calls.length < n) {
+          throw new Error(`Expected mock function to have been called at least ${n} times`);
+        }
+        const call = actual.mock.calls[n - 1];
+        if (JSON.stringify(call) !== JSON.stringify(args)) {
+          throw new Error(`Expected call ${n} to be ${JSON.stringify(args)} but got ${JSON.stringify(call)}`);
+        }
+      },
+      toHaveReturned() {
+        if (!actual.mock || !actual.mock.results.some(r => r.type === 'return')) {
+          throw new Error('Expected mock function to have returned');
+        }
+      },
+      toHaveReturnedTimes(n) {
+        if (!actual.mock) {
+          throw new Error('Expected a mock function');
+        }
+        const count = actual.mock.results.filter(r => r.type === 'return').length;
+        if (count !== n) {
+          throw new Error(`Expected mock to have returned ${n} times but returned ${count} times`);
+        }
+      },
+      toHaveReturnedWith(value) {
+        if (!actual.mock || !actual.mock.results.some(r => r.type === 'return' && JSON.stringify(r.value) === JSON.stringify(value))) {
+          throw new Error(`Expected mock to have returned ${JSON.stringify(value)}`);
+        }
+      },
+      toHaveLastReturnedWith(value) {
+        if (!actual.mock || actual.mock.results.length === 0) {
+          throw new Error('Expected mock function to have returned');
+        }
+        const result = actual.mock.results[actual.mock.results.length - 1];
+        if (result.type !== 'return' || JSON.stringify(result.value) !== JSON.stringify(value)) {
+          throw new Error(`Expected last return to be ${JSON.stringify(value)} but got ${JSON.stringify(result.value)}`);
+        }
+      },
+      toHaveNthReturnedWith(n, value) {
+        if (!actual.mock || actual.mock.results.length < n) {
+          throw new Error(`Expected mock function to have returned at least ${n} times`);
+        }
+        const result = actual.mock.results[n - 1];
+        if (result.type !== 'return' || JSON.stringify(result.value) !== JSON.stringify(value)) {
+          throw new Error(`Expected return ${n} to be ${JSON.stringify(value)} but got ${JSON.stringify(result.value)}`);
+        }
+      },
       toMatchSnapshot(hint) {
         const result = matchSnapshot(actual, hint);
         if (!result.pass) {
@@ -732,6 +787,56 @@ function createSimpleExpect() {
             throw new Error('Expected mock function not to have been called');
           }
         },
+        toHaveBeenLastCalledWith(...args) {
+          if (actual.mock && actual.mock.calls.length > 0) {
+            const call = actual.mock.calls[actual.mock.calls.length - 1];
+            if (JSON.stringify(call) === JSON.stringify(args)) {
+              throw new Error(`Expected last call not to be ${JSON.stringify(args)}`);
+            }
+          }
+        },
+        toHaveBeenNthCalledWith(n, ...args) {
+          if (actual.mock && actual.mock.calls.length >= n) {
+            const call = actual.mock.calls[n - 1];
+            if (JSON.stringify(call) === JSON.stringify(args)) {
+              throw new Error(`Expected call ${n} not to be ${JSON.stringify(args)}`);
+            }
+          }
+        },
+        toHaveReturned() {
+          if (actual.mock && actual.mock.results.some(r => r.type === 'return')) {
+            throw new Error('Expected mock function not to have returned');
+          }
+        },
+        toHaveReturnedTimes(n) {
+          if (actual.mock) {
+            const count = actual.mock.results.filter(r => r.type === 'return').length;
+            if (count === n) {
+              throw new Error(`Expected mock not to have returned ${n} times`);
+            }
+          }
+        },
+        toHaveReturnedWith(value) {
+          if (actual.mock && actual.mock.results.some(r => r.type === 'return' && JSON.stringify(r.value) === JSON.stringify(value))) {
+            throw new Error(`Expected mock not to have returned ${JSON.stringify(value)}`);
+          }
+        },
+        toHaveLastReturnedWith(value) {
+          if (actual.mock && actual.mock.results.length > 0) {
+            const result = actual.mock.results[actual.mock.results.length - 1];
+            if (result.type === 'return' && JSON.stringify(result.value) === JSON.stringify(value)) {
+              throw new Error(`Expected last return not to be ${JSON.stringify(value)}`);
+            }
+          }
+        },
+        toHaveNthReturnedWith(n, value) {
+          if (actual.mock && actual.mock.results.length >= n) {
+            const result = actual.mock.results[n - 1];
+            if (result.type === 'return' && JSON.stringify(result.value) === JSON.stringify(value)) {
+              throw new Error(`Expected return ${n} not to be ${JSON.stringify(value)}`);
+            }
+          }
+        },
         toBeNaN() {
           if (Number.isNaN(actual)) {
             throw new Error('Expected not NaN');
@@ -776,6 +881,13 @@ function createSimpleExpect() {
         },
       },
     };
+    matchers.toBeCalled = matchers.toHaveBeenCalled;
+    matchers.toBeCalledTimes = matchers.toHaveBeenCalledTimes;
+    matchers.toBeCalledWith = matchers.toHaveBeenCalledWith;
+    matchers.lastCalledWith = matchers.toHaveBeenLastCalledWith;
+    matchers.nthCalledWith = matchers.toHaveBeenNthCalledWith;
+    matchers.not.toBeCalled = matchers.not.toHaveBeenCalled;
+    return matchers;
   };
 }
 
