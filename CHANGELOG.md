@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The standalone `toThrow` matcher checks regexes created in the test VM ([#36](https://github.com/neul-labs/rjest/pull/36)).
 - The fallback `toEqual`, `toContainEqual` and `toHaveBeenCalledWith` now perform a real deep equality check instead of comparing `JSON.stringify` output.
 - `jest --help` points to the real project URL ([#12](https://github.com/neul-labs/rjest/pull/12)).
+- `RJEST_FALLBACK=0`, `RJEST_FALLBACK=false` and an empty value no longer force fallback to upstream Jest; only `1`, `true` and `yes` do.
 
 ## [0.1.3] - 2026-05-15
 
