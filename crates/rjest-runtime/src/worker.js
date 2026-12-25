@@ -1438,11 +1438,14 @@ function createRequire(fromPath) {
       for (const [pattern, replacement] of Object.entries(currentConfig.module_name_mapper)) {
         try {
           const regex = new RegExp(pattern);
-          if (regex.test(id)) {
-            resolvedId = id.replace(regex, replacement);
-            // Replace <rootDir> if present
+          const m = id.match(regex);
+          if (m) {
+            // As Jest does, the whole module path is replaced by the mapped
+            // target, with $n substituted by the corresponding capture group.
+            resolvedId = replacement.replace(/\$(\d+)/g, (_, n) => m[n] ?? '');
+            // Replace every <rootDir> occurrence if present
             if (currentConfig.root_dir) {
-              resolvedId = resolvedId.replace('<rootDir>', currentConfig.root_dir);
+              resolvedId = resolvedId.replace(/<rootDir>/g, () => currentConfig.root_dir);
             }
             break;
           }
