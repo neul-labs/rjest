@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `--bail` and the config's `bail` are honoured by the daemon ([#27](https://github.com/neul-labs/rjest/pull/27)).
+- Configs that use `[transformer, options]` entries in `transform`, as ts-jest recommends, now load.
 - Snapshot values containing escaped backticks are read correctly ([#31](https://github.com/neul-labs/rjest/pull/31)).
 - Edited TypeScript modules are transformed again in warm workers instead of returning the stale transform when their first 24 bytes are unchanged.
 - The standalone `toThrow` matcher checks regexes created in the test VM ([#36](https://github.com/neul-labs/rjest/pull/36)).
