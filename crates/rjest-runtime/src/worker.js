@@ -6,6 +6,7 @@
  * runs tests, and returns results via stdout.
  */
 
+const crypto = require('crypto');
 const vm = require('vm');
 const { inspect, types } = require('util');
 const path = require('path');
@@ -31,7 +32,7 @@ function transformCode(filePath, source) {
   }
 
   // Check cache
-  const cacheKey = filePath + ':' + Buffer.from(source).toString('base64').slice(0, 32);
+  const cacheKey = filePath + ':' + crypto.createHash('sha1').update(source).digest('hex');
   if (transformCache.has(cacheKey)) {
     return transformCache.get(cacheKey);
   }
