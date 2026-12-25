@@ -333,8 +333,9 @@ RUST_LOG=jestd::transform=debug rjest      # only SWC transform spans
 
 ### `RJEST_FALLBACK`
 
-Set to any non-empty value to force fallback to upstream Jest for the
-invocation (equivalent to `--fallback-to-jest`).
+Set to `1`, `true` or `yes` (in any letter case) to force fallback to upstream
+Jest for the invocation (equivalent to `--fallback-to-jest`). Any other value,
+such as `0`, `false` or an empty string, leaves the run on the rjest daemon.
 
 ### `XDG_RUNTIME_DIR`
 

@@ -65,6 +65,9 @@ test.skip('not implemented yet', () => {
 
 ### `test.only(name, fn)` / `it.only(name, fn)`
 
+!!! warning "Not yet supported"
+    Tracked in [#92](https://github.com/neul-labs/rjest/issues/92).
+
 Run only this test:
 
 ```typescript
@@ -236,6 +239,9 @@ jest.runAllTimers();
 
 ### `jest.clearAllMocks()`
 
+!!! warning "Not yet supported"
+    Currently a no-op. Tracked in [#46](https://github.com/neul-labs/rjest/issues/46).
+
 Clear all mock call history:
 
 ```typescript
@@ -251,6 +257,9 @@ jest.resetAllMocks();
 ```
 
 ### `jest.restoreAllMocks()`
+
+!!! warning "Not yet supported"
+    Currently a no-op. Tracked in [#46](https://github.com/neul-labs/rjest/issues/46).
 
 Restore all mocks to original implementations:
 

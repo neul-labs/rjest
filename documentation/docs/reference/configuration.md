@@ -130,6 +130,9 @@ expect.extend({
 
 #### `testTimeout`
 
+!!! warning "Not yet supported"
+    The worker uses a hard-coded timeout. Tracked in [#48](https://github.com/neul-labs/rjest/issues/48).
+
 Default timeout for tests (milliseconds):
 
 ```javascript
@@ -156,6 +159,9 @@ module.exports = {
 
 #### `clearMocks`
 
+!!! warning "Not yet supported"
+    Tracked in [#47](https://github.com/neul-labs/rjest/issues/47).
+
 Clear mock calls between tests:
 
 ```javascript
@@ -166,6 +172,9 @@ module.exports = {
 
 #### `resetMocks`
 
+!!! warning "Not yet supported"
+    Tracked in [#47](https://github.com/neul-labs/rjest/issues/47).
+
 Reset mock state between tests:
 
 ```javascript
@@ -175,6 +184,9 @@ module.exports = {
 ```
 
 #### `restoreMocks`
+
+!!! warning "Not yet supported"
+    Tracked in [#47](https://github.com/neul-labs/rjest/issues/47).
 
 Restore original implementations between tests:
 
@@ -187,6 +199,9 @@ module.exports = {
 ### Snapshot
 
 #### `snapshotSerializers`
+
+!!! warning "Not yet supported"
+    Tracked in [#94](https://github.com/neul-labs/rjest/issues/94).
 
 Custom snapshot serializers:
 
@@ -238,9 +253,10 @@ These Jest options are not yet supported:
 
 | Option | Status |
 |--------|--------|
-| `transform` | Not needed (built-in SWC) |
+| `transform` | Not needed (built-in SWC); array entries with options not supported ([#100](https://github.com/neul-labs/rjest/issues/100)) |
 | `preset` | Not supported |
-| `testEnvironment` | Only Node environment |
+| `testEnvironment` | Only Node environment; `jsdom` not supported ([#103](https://github.com/neul-labs/rjest/issues/103)) |
+| `displayName` object form | Not supported ([#67](https://github.com/neul-labs/rjest/issues/67)) |
 | `coverageThreshold` | Coverage not implemented |
 | `globalSetup` | Not supported |
 | `globalTeardown` | Not supported |

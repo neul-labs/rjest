@@ -9,15 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `jest.setTimeout()` is now supported.
+- Failures now include the file and line of the failing assertion.
 - Added the remaining call and return matchers for mocks to the built-in `expect`.
 - `--passWithNoTests`; without it, a run that finds no tests exits with code 1, as in Jest ([#18](https://github.com/neul-labs/rjest/pull/18)).
 
 ### Changed
+- The docs site now marks options and APIs that rjest does not implement yet.
 - Colour output now follows TTY detection, `NO_COLOR` and `--colors`/`--no-colors`.
 - Changed and related test selection follows local imports ([#29](https://github.com/neul-labs/rjest/pull/29)).
 - Daemon runs warn that `--coverage` is not supported instead of ignoring it silently ([#37](https://github.com/neul-labs/rjest/pull/37)).
 
 ### Fixed
+- `toMatchInlineSnapshot()` with no recorded snapshot now fails with an explanation instead of passing.
 - `--bail` and the config's `bail` are honoured by the daemon ([#27](https://github.com/neul-labs/rjest/pull/27)).
 - Configs that use `[transformer, options]` entries in `transform`, as ts-jest recommends, now load.
 - Snapshot values containing escaped backticks are read correctly ([#31](https://github.com/neul-labs/rjest/pull/31)).
@@ -25,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The standalone `toThrow` matcher checks regexes created in the test VM ([#36](https://github.com/neul-labs/rjest/pull/36)).
 - The fallback `toEqual`, `toContainEqual` and `toHaveBeenCalledWith` now perform a real deep equality check instead of comparing `JSON.stringify` output.
 - `jest --help` points to the real project URL ([#12](https://github.com/neul-labs/rjest/pull/12)).
+- `RJEST_FALLBACK=0`, `RJEST_FALLBACK=false` and an empty value no longer force fallback to upstream Jest; only `1`, `true` and `yes` do.
 
 ## [0.1.3] - 2026-05-15
 

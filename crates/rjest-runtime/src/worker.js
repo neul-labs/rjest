@@ -716,16 +716,17 @@ function createSimpleExpect() {
         }
       },
       toMatchInlineSnapshot(inlineSnapshot) {
+        if (inlineSnapshot === undefined) {
+          // Recording the snapshot would need source code rewriting, as Jest does
+          throw new Error(
+            'rjest does not write inline snapshots yet; run once with --fallback-to-jest -u to record it'
+          );
+        }
+
         const serialized = serializeSnapshot(actual);
         // Normalize whitespace for comparison
         const normalizedActual = serialized.trim();
         const normalizedExpected = (inlineSnapshot || '').trim();
-
-        if (inlineSnapshot === undefined) {
-          // No inline snapshot provided - this would need source code rewriting
-          // For now, just pass (Jest would update the source file)
-          return;
-        }
 
         if (normalizedActual !== normalizedExpected) {
           throw new Error(
@@ -1374,10 +1375,27 @@ jestGlobals.describe.each = function(cases) {
 };
 
 function formatError(e) {
+  let location = null;
+  if (e.stack && currentTestFile) {
+    for (const frame of String(e.stack).split('\n')) {
+      const index = frame.indexOf(currentTestFile);
+      if (index === -1) continue;
+      const match = frame.slice(index + currentTestFile.length).match(/^:(\d+)(?::(\d+))?/);
+      if (match) {
+        location = {
+          file: currentTestFile,
+          line: Number(match[1]),
+          column: match[2] ? Number(match[2]) : null,
+        };
+        break;
+      }
+    }
+  }
   return {
     message: e.message || String(e),
     stack: e.stack || null,
     diff: e.matcherResult?.message || null,
+    location,
   };
 }
 
