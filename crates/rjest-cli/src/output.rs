@@ -112,6 +112,35 @@ fn print_failure(path: &str, test: &TestResult) {
     }
 }
 
+/// The `Tests:` line in Jest's format: failed, skipped, todo, passed, total.
+fn tests_summary_line(response: &RunResponse) -> String {
+    let mut parts = Vec::new();
+    if response.num_failed_tests > 0 {
+        parts.push(format!(
+            "\x1b[31m{} failed\x1b[0m",
+            response.num_failed_tests
+        ));
+    }
+    if response.num_skipped_tests > 0 {
+        parts.push(format!(
+            "\x1b[33m{} skipped\x1b[0m",
+            response.num_skipped_tests
+        ));
+    }
+    if response.num_todo_tests > 0 {
+        parts.push(format!("\x1b[35m{} todo\x1b[0m", response.num_todo_tests));
+    }
+    parts.push(format!(
+        "\x1b[32m{} passed\x1b[0m",
+        response.num_passed_tests
+    ));
+    let total = response.num_passed_tests
+        + response.num_failed_tests
+        + response.num_skipped_tests
+        + response.num_todo_tests;
+    format!("{}, {} total", parts.join(", "), total)
+}
+
 fn print_summary(response: &RunResponse) {
     let suites_status = if response.num_failed_suites > 0 {
         format!(
@@ -122,33 +151,12 @@ fn print_summary(response: &RunResponse) {
         format!("\x1b[32m{} passed\x1b[0m", response.num_passed_suites)
     };
 
-    let tests_status = if response.num_failed_tests > 0 {
-        format!(
-            "\x1b[31m{} failed\x1b[0m, {} passed",
-            response.num_failed_tests, response.num_passed_tests
-        )
-    } else {
-        format!("\x1b[32m{} passed\x1b[0m", response.num_passed_tests)
-    };
-
-    let total_tests = response.num_passed_tests
-        + response.num_failed_tests
-        + response.num_skipped_tests
-        + response.num_todo_tests;
-
     println!(
         "Test Suites: {}, {}",
         suites_status,
         suites_total_label(response)
     );
-    println!("Tests:       {}, {} total", tests_status, total_tests);
-
-    if response.num_skipped_tests > 0 {
-        println!("Skipped:     {}", response.num_skipped_tests);
-    }
-    if response.num_todo_tests > 0 {
-        println!("Todo:        {}", response.num_todo_tests);
-    }
+    println!("Tests:       {}", tests_summary_line(response));
 
     // Print snapshot summary if present
     if let Some(ref snap) = response.snapshot_summary {
@@ -230,6 +238,26 @@ mod tests {
             bailed,
             num_not_run_suites: not_run,
         }
+    }
+
+    #[test]
+    fn tests_summary_line_follows_jests_order() {
+        let mut r = response(0, 0, 0, false);
+        r.num_failed_tests = 1;
+        r.num_skipped_tests = 2;
+        r.num_todo_tests = 1;
+        r.num_passed_tests = 3;
+        let line = tests_summary_line(&r);
+        let plain = line.replace("\x1b[31m", "").replace("\x1b[33m", "")
+            .replace("\x1b[35m", "").replace("\x1b[32m", "").replace("\x1b[0m", "");
+        assert_eq!(plain, "1 failed, 2 skipped, 1 todo, 3 passed, 7 total");
+
+        let mut ok = response(0, 0, 0, false);
+        ok.num_passed_tests = 2;
+        assert_eq!(
+            tests_summary_line(&ok).replace("\x1b[32m", "").replace("\x1b[0m", ""),
+            "2 passed, 2 total"
+        );
     }
 
     #[test]
