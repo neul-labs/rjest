@@ -49,10 +49,12 @@
 | `--bail[=<n>]`, `-b` | 1 | **Done** | Stop scheduling test files after `n` failed suites (default 1); falls back to `bail` from the config |
 | `--maxWorkers`, `-w` | 1 | **Done** | Number of worker processes |
 | `--json` | 1 | **Done** | Output results as JSON |
-| `--machine` | 1 | Planned | Structured output for AI agents |
+| `--machine` | 1 | **Done** | Structured output for AI agents |
 | `--config`, `-c` | 1 | **Done** | Path to config file |
-| `--fallback-to-jest` | 1 | Planned | Force upstream Jest |
+| `--fallback-to-jest` | 1 | **Done** | Force upstream Jest |
 | `--testNamePattern`, `-t` | 2 | **Done** | Filter by test name regex |
+| `--verbose` | 2 | **Done** | Print individual test results |
+| `--passWithNoTests` | 2 | **Done** | Exit 0 when no test files are found |
 | `--onlyChanged`, `-o` | 3 | **Done** | Run tests affected by Git changes |
 | `--findRelatedTests` | 3 | **Done** | Follow local imports and literal requires transitively |
 | `--coverage` | 4 | Planned | Collect coverage |
@@ -95,7 +97,7 @@
 | `jest.mock()` | 2 | **Done** | Manual mocking |
 | `jest.useFakeTimers()` | 2 | **Done** | Fake timers |
 | `toMatchSnapshot()` | 4 | **Done** | Snapshot testing |
-| `test.each()` | 4 | Planned | Parameterized tests |
+| `test.each()` | 4 | **Done** | Parameterized tests (array form) |
 | `test.concurrent()` | — | Fallback | Concurrent tests |
 | `jest.createMockFromModule()` | — | Fallback | Auto-generate mocks |
 
