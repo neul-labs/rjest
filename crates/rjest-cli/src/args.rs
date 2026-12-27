@@ -83,6 +83,10 @@ pub struct Args {
     #[arg(long = "passWithNoTests")]
     pub pass_with_no_tests: bool,
 
+    /// Default per-test timeout in milliseconds
+    #[arg(long = "testTimeout")]
+    pub test_timeout: Option<u32>,
+
     /// Force fallback to upstream Jest
     #[arg(long = "fallback-to-jest")]
     pub fallback_to_jest: bool,
@@ -133,6 +137,7 @@ impl Args {
             test_name_pattern: self.test_name_pattern.clone(),
             verbose: self.verbose,
             pass_with_no_tests: self.pass_with_no_tests,
+            test_timeout: self.test_timeout,
         }
     }
 }
@@ -324,6 +329,12 @@ mod tests {
     #[test]
     fn verbose() {
         assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn test_timeout() {
+        assert_eq!(flags(&["--testTimeout", "100"]).test_timeout, Some(100));
+        assert_eq!(flags(&["--testTimeout=250"]).test_timeout, Some(250));
     }
 
     #[test]

@@ -236,6 +236,9 @@ mod fallback {
         if args.pass_with_no_tests {
             cmd.arg("--passWithNoTests");
         }
+        if let Some(timeout) = args.test_timeout {
+            cmd.arg(format!("--testTimeout={}", timeout));
+        }
         if let Some(ref max_workers) = args.max_workers {
             cmd.arg(format!("--maxWorkers={}", max_workers));
         }

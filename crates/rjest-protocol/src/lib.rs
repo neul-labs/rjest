@@ -135,6 +135,9 @@ pub struct RunFlags {
     /// Treat a run that matches no test files as a success
     #[serde(default)]
     pub pass_with_no_tests: bool,
+    /// Override the per-test timeout in milliseconds
+    #[serde(default)]
+    pub test_timeout: Option<u32>,
 }
 
 /// Request to start watch mode

@@ -827,9 +827,10 @@ const jestGlobals = {
     currentDescribe.pop();
   },
 
-  test(name, fn, timeout = 5000) {
+  test(name, fn, timeout = undefined) {
     const fullName = [...currentDescribe, name].join(' > ');
     const startTime = Date.now();
+    const effectiveTimeout = timeout ?? currentConfig?.test_timeout ?? 5000;
 
     // Check if test matches the name pattern filter
     if (currentConfig?.test_name_pattern) {
@@ -881,7 +882,7 @@ const jestGlobals = {
           .catch((e) => { resolved = true; error = e; });
 
         // Simple spin-wait with a timeout (not ideal but works for basic cases)
-        const deadline = Date.now() + timeout;
+        const deadline = Date.now() + effectiveTimeout;
         const checkInterval = 10;
 
         const waitForPromise = () => {
@@ -900,7 +901,7 @@ const jestGlobals = {
         // We can't properly await here in sync context, so mark as pending
         // and the main loop will handle async tests specially
         result._promise = maybePromise;
-        result._timeout = timeout;
+        result._timeout = effectiveTimeout;
       }
 
       result.duration_ms = Date.now() - startTime;
