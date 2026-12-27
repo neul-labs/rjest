@@ -383,13 +383,53 @@ function getSnapshotSummary() {
   };
 }
 
-// Create expect from jest-expect or a simple implementation
-let expect;
-try {
-  expect = require('expect');
-} catch (e) {
-  // Fallback simple expect
-  expect = createSimpleExpect();
+// Create expect from the project under test (its own `expect` package),
+// falling back to the hand-written implementation when it is not installed.
+let expect = createSimpleExpect();
+const expectCache = new Map();
+
+function createExpectForConfig(config) {
+  const rootDir = config?.root_dir || config?.rootDir || path.dirname(currentTestFile || process.cwd());
+  const key = String(rootDir);
+  if (expectCache.has(key)) {
+    return expectCache.get(key);
+  }
+  let projectExpect;
+  try {
+    const requireFromRoot = Module.createRequire(path.join(rootDir, 'package.json'));
+    const mod = requireFromRoot('expect');
+    projectExpect = mod?.expect || mod?.default || mod;
+  } catch (e) {
+    projectExpect = null;
+  }
+  if (typeof projectExpect !== 'function') {
+    expectCache.set(key, expect);
+    return expect;
+  }
+  if (typeof projectExpect.extend === 'function' && !projectExpect.__rjestSnapshots) {
+    projectExpect.extend({
+      toMatchSnapshot(received, hint) {
+        const result = matchSnapshot(received, hint);
+        return { pass: result.pass, message: () => result.message };
+      },
+      toMatchInlineSnapshot(received, inlineSnapshot) {
+        const serialized = serializeSnapshot(received).trim();
+        const normalizedExpected = (inlineSnapshot || '').trim();
+        if (inlineSnapshot === undefined) {
+          return { pass: true, message: () => 'Expected inline snapshot to differ' };
+        }
+        const pass = serialized === normalizedExpected;
+        return {
+          pass,
+          message: () =>
+            `Inline snapshot mismatch:\n\nExpected:\n${normalizedExpected}\n\nReceived:\n${serialized}`,
+        };
+      },
+    });
+    projectExpect.__rjestSnapshots = true;
+  }
+  expectCache.set(key, projectExpect);
+  return projectExpect;
 }
 
 /**
@@ -1480,6 +1520,7 @@ async function runTestFile(request) {
     // Create a module context with Jest globals
     const context = {
       ...jestGlobals,
+      expect: createExpectForConfig(config),
       console,
       setTimeout: global.setTimeout,
       setInterval: global.setInterval,
