@@ -1259,6 +1259,19 @@ const jestGlobals = {
       }
     },
 
+    requireActual(moduleName) {
+      const fromPath = currentTestFile || path.join(process.cwd(), 'index.js');
+      const actualRequire = Module.createRequire(fromPath);
+      return actualRequire(moduleName);
+    },
+
+    requireMock(moduleName) {
+      if (global.__mocks__ && global.__mocks__[moduleName]) {
+        return global.__mocks__[moduleName];
+      }
+      throw new Error(`No mock registered for "${moduleName}"`);
+    },
+
     useFakeTimers() {
       installFakeTimers();
       return jestGlobals.jest;
