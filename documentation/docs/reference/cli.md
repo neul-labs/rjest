@@ -356,6 +356,15 @@ Daemon-side errors map to the [`ErrorCode`][proto] variants:
 
 ## Examples
 
+### GitHub Actions annotations
+
+When `GITHUB_ACTIONS=true`, failed tests are also printed as workflow
+annotations after the normal report, so they show inline on the PR diff:
+
+```
+::error file=src/math.test.ts,line=12,title=adds numbers::Expected 3 but got 4
+```
+
 ### CI / CD pipeline
 
 ```bash

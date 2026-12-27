@@ -41,7 +41,7 @@ fn render_human(response: &RunResponse, verbose: bool) -> Result<()> {
         println!();
         println!("Failures:");
         println!();
-        for (path, test) in failures {
+        for (path, test) in &failures {
             print_failure(path, test);
         }
     }
@@ -50,7 +50,45 @@ fn render_human(response: &RunResponse, verbose: bool) -> Result<()> {
     println!();
     print_summary(response);
 
+    // GitHub Actions annotations for failed tests
+    if std::env::var("GITHUB_ACTIONS").map(|v| v == "true").unwrap_or(false) {
+        for (path, test) in &failures {
+            println!("{}", github_annotation(path, test));
+        }
+    }
+
     Ok(())
+}
+
+fn escape_annotation(value: &str) -> String {
+    value
+        .replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+fn github_annotation(path: &str, test: &TestResult) -> String {
+    let mut properties = format!("file={}", display_path(path));
+    if let Some(location) = test.error.as_ref().and_then(|e| e.location.as_ref()) {
+        properties.push_str(&format!(",line={}", location.line));
+    }
+    properties.push_str(&format!(",title={}", escape_annotation(&test.name)));
+    let message = test
+        .error
+        .as_ref()
+        .and_then(|e| e.message.lines().next())
+        .unwrap_or("Test failed");
+    format!("::error {}::{}", properties, escape_annotation(message))
+}
+
+/// Show a path relative to the current working directory when possible.
+fn display_path(path: &str) -> String {
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(relative) = std::path::Path::new(path).strip_prefix(&cwd) {
+            return relative.display().to_string();
+        }
+    }
+    path.to_string()
 }
 
 fn print_file_result(result: &TestFileResult, verbose: bool) {
@@ -236,6 +274,30 @@ mod tests {
     fn summary_counts_files_that_were_not_run() {
         assert_eq!(suites_total_label(&response(1, 2, 0, false)), "3 total");
         assert_eq!(suites_total_label(&response(1, 1, 3, true)), "2 of 5 total");
+    }
+
+    #[test]
+    fn github_annotations_escape_and_use_first_line() {
+        let test = TestResult {
+            name: "adds 100%\nof it".to_string(),
+            status: TestStatus::Failed,
+            duration_ms: 0,
+            error: Some(rjest_protocol::TestError {
+                message: "first line\nsecond line".to_string(),
+                stack: None,
+                diff: None,
+                location: Some(rjest_protocol::SourceLocation {
+                    file: "src/math.test.ts".to_string(),
+                    line: 12,
+                    column: Some(1),
+                }),
+            }),
+        };
+        let line = github_annotation("src/math.test.ts", &test);
+        assert_eq!(
+            line,
+            "::error file=src/math.test.ts,line=12,title=adds 100%25%0Aof it::first line%0Asecond line"
+        );
     }
 
     #[test]
