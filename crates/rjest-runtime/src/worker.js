@@ -1151,10 +1151,20 @@ const jestGlobals = {
     setTimeout(ms) {
       defaultTestTimeout = ms;
     },
+
+    isMockFunction(fn) {
+      return Boolean(fn && fn._isMockFunction === true);
+    },
+
+    mocked(value) {
+      return value;
+    },
+
     fn(impl) {
       const mockFn = function (...args) {
         mockFn.mock.calls.push(args);
         mockFn.mock.instances.push(this);
+        mockFn.mock.contexts.push(this);
         const result = { type: 'return', value: undefined };
         try {
           if (mockFn._implOnce.length > 0) {
@@ -1178,7 +1188,15 @@ const jestGlobals = {
         mockFn.mock.results.push(result);
         return result.value;
       };
-      mockFn.mock = { calls: [], instances: [], results: [] };
+      const mockState = { calls: [], instances: [], contexts: [], results: [] };
+      Object.defineProperty(mockState, 'lastCall', {
+        enumerable: true,
+        get() {
+          return this.calls[this.calls.length - 1];
+        },
+      });
+      mockFn.mock = mockState;
+      mockFn._isMockFunction = true;
       mockFn._impl = impl;
       mockFn._implOnce = [];
       mockFn._returnValue = undefined;
@@ -1218,6 +1236,7 @@ const jestGlobals = {
       mockFn.mockClear = () => {
         mockFn.mock.calls = [];
         mockFn.mock.instances = [];
+        mockFn.mock.contexts = [];
         mockFn.mock.results = [];
       };
       mockFn.mockReset = () => {
@@ -1229,6 +1248,13 @@ const jestGlobals = {
       };
       mockFn.mockRestore = () => {
         mockFn.mockReset();
+      };
+      mockFn.getMockImplementation = () => mockFn._impl;
+      mockFn.mockReturnThis = () => {
+        mockFn._impl = function () {
+          return this;
+        };
+        return mockFn;
       };
       mockFn.getMockName = () => 'jest.fn()';
       mockFn.mockName = (name) => {
