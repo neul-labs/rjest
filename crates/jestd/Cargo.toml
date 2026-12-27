@@ -23,6 +23,7 @@ nng = { workspace = true }
 sled = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+indexmap = { version = "2", features = ["serde"] }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -46,6 +47,9 @@ swc_ecma_ast = { workspace = true }
 swc_ecma_parser = { workspace = true }
 swc_ecma_codegen = { workspace = true }
 swc_ecma_transforms_base = { workspace = true }
+swc_ecma_ext_transforms = { workspace = true }
+swc_ecma_transforms_proposal = { workspace = true }
+swc_ecma_transforms_react = { workspace = true }
 swc_ecma_transforms_typescript = { workspace = true }
 swc_ecma_transforms_module = { workspace = true }
 swc_ecma_visit = { workspace = true }

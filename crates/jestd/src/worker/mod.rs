@@ -2,19 +2,21 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 #[allow(unused_imports)]
 use tracing::{debug, info, warn};
 
-use crate::transform::TransformResult;
+use crate::config::{MapperTarget, TransformEntry};
+use crate::transform::{TransformResult, Transformer};
+use indexmap::IndexMap;
 use rjest_protocol::{WorkerHealth, WorkerState};
 
 mod scheduler;
 
 /// Maximum number of tests a worker can run before being recycled
-const MAX_TESTS_PER_WORKER: u64 = 1000;
+const MAX_TESTS_PER_WORKER: u64 = 100;
 
 /// Default maximum number of workers in the pool
 const DEFAULT_MAX_WORKERS: usize = 4;
@@ -45,6 +47,12 @@ struct RunRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerConfig {
     pub root_dir: PathBuf,
+    pub ci: bool,
+    #[serde(skip)]
+    pub worker_limit: usize,
+    pub coverage_dir: Option<PathBuf>,
+    pub module_name_mapper: IndexMap<String, MapperTarget>,
+    pub transform: IndexMap<String, TransformEntry>,
     pub setup_files: Vec<PathBuf>,
     pub setup_files_after_env: Vec<PathBuf>,
     pub test_timeout: u32,
@@ -112,7 +120,7 @@ struct Worker {
 impl Worker {
     fn spawn(worker_script: &Path, id: u32) -> Result<Self> {
         // Check if Node.js is available
-        let node_path = Command::new("node")
+        let node_path = crate::node_command()
             .arg("--version")
             .output()
             .context("Failed to execute Node.js. Is Node.js installed and in PATH?")?;
@@ -124,11 +132,11 @@ impl Worker {
             );
         }
 
-        let process = Command::new("node")
+        let process = crate::node_command()
             .arg(worker_script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::inherit())
             .spawn()
             .context(format!(
                 "Failed to spawn worker process (node version: {})",
@@ -174,17 +182,19 @@ impl Worker {
 
     /// Respawn this worker if dead or needs recycling
     fn ensure_alive(&mut self) -> Result<()> {
-        if !self.is_alive() || self.needs_recycle() {
+        // A failed exchange can leave an apparently live process with a
+        // broken pipe. Never dispatch another file on that stream.
+        if self.current_test_path.is_some() || !self.is_alive() || self.needs_recycle() {
             self.transition_to(WorkerState::Recycling);
             self.kill();
             self.tests_run = 0;
             self.current_test_path = None;
 
-            let new_process = Command::new("node")
+            let new_process = crate::node_command()
                 .arg(&self.worker_script)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .stderr(Stdio::inherit())
                 .spawn()
                 .context("Failed to respawn worker process")?;
             self.process = new_process;
@@ -208,6 +218,7 @@ impl Worker {
         &mut self,
         transform: &TransformResult,
         config: &WorkerConfig,
+        transformer: &Transformer,
     ) -> Result<TestFileResult> {
         // Ensure worker is alive before running
         self.ensure_alive()?;
@@ -233,11 +244,36 @@ impl Worker {
         writeln!(stdin, "{}", request_json)?;
         stdin.flush()?;
 
-        // Read response
+        // A synchronous CommonJS require can ask the same daemon to compile
+        // a dependency. Keep the request on this worker's private pipes.
         let stdout = self.process.stdout.as_mut().context("No stdout")?;
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
-        reader.read_line(&mut line)?;
+        let response = loop {
+            line.clear();
+            anyhow::ensure!(reader.read_line(&mut line)? > 0, "Worker closed its pipe");
+            let message: serde_json::Value = serde_json::from_str(&line)?;
+            if message["type"] != "transform" {
+                break message;
+            }
+            let path = Path::new(
+                message["path"]
+                    .as_str()
+                    .context("Missing dependency path")?,
+            );
+            let compiled = match message["source"].as_str() {
+                Some(source) => crate::transform::compile_instrumented(path, source.to_string()),
+                None => transformer.transform(path).map(|result| result.code),
+            };
+            let reply = match compiled {
+                Ok(output) => serde_json::json!({"code": output}),
+                Err(error) => {
+                    serde_json::json!({"error": format!("{}: {error:#}", path.display())})
+                }
+            };
+            writeln!(stdin, "{reply}")?;
+            stdin.flush()?;
+        };
 
         self.tests_run += 1;
         self.current_test_path = None;
@@ -245,8 +281,6 @@ impl Worker {
         self.last_activity = Instant::now();
 
         // Parse response
-        let response: serde_json::Value = serde_json::from_str(&line)?;
-
         if response["type"] == "error" {
             anyhow::bail!(
                 "Worker error: {}",
@@ -364,18 +398,18 @@ struct WarmupRequest {
 }
 
 impl WorkerPool {
+    pub fn limit(requested: usize) -> usize {
+        requested.min(get_max_workers_from_env()).clamp(1, 16)
+    }
+
     /// Create a new worker pool (workers are pre-spawned and warmed up)
     pub fn new(max_workers: usize, worker_script: PathBuf) -> Result<Self> {
-        // Get the configured max from environment (RJEST_MAX_WORKERS)
-        let env_max = get_max_workers_from_env();
-
-        // Limit workers to a reasonable number - more workers = more memory and warmup time
-        // The limit is the minimum of: requested workers, environment config, and a reasonable hard cap
-        let hard_cap = 16; // Prevent runaway memory usage
-        let effective_workers = max_workers.min(env_max).min(hard_cap);
+        let effective_workers = Self::limit(max_workers);
         info!(
             "Creating worker pool with {} workers (requested: {}, env limit: {})",
-            effective_workers, max_workers, env_max
+            effective_workers,
+            max_workers,
+            get_max_workers_from_env()
         );
 
         let mut workers = Vec::with_capacity(effective_workers);
@@ -388,6 +422,7 @@ impl WorkerPool {
             }
         }
 
+        anyhow::ensure!(!workers.is_empty(), "No Node workers could be started");
         info!("Spawned {} workers", workers.len());
 
         let pool = Self {
@@ -475,6 +510,7 @@ impl WorkerPool {
         &mut self,
         transform: &TransformResult,
         config: &WorkerConfig,
+        transformer: &Transformer,
     ) -> Result<TestFileResult> {
         debug!(
             "Running test {} in worker",
@@ -486,7 +522,7 @@ impl WorkerPool {
             let mut worker = worker_arc
                 .lock()
                 .map_err(|e| anyhow::anyhow!("Worker lock poisoned: {}", e))?;
-            worker.run_test(transform, config)
+            worker.run_test(transform, config, transformer)
         } else {
             anyhow::bail!("No workers available")
         }
@@ -502,6 +538,7 @@ impl WorkerPool {
         transforms: &[TransformResult],
         config: &WorkerConfig,
         bail: u32,
+        transformer: &Transformer,
     ) -> Vec<Option<Result<TestFileResult>>> {
         if transforms.is_empty() {
             return vec![];
@@ -509,7 +546,12 @@ impl WorkerPool {
 
         let num_tests = transforms.len();
         // Only use as many workers as we have tests to ensure consistent warmup
-        let num_workers = self.workers.len().min(num_tests).max(1);
+        let num_workers = self
+            .workers
+            .len()
+            .min(num_tests)
+            .min(config.worker_limit)
+            .max(1);
         let mut failed: u32 = 0;
         let mut should_stop = |result: &Result<TestFileResult>| {
             if !matches!(result, Ok(r) if r.passed) {
@@ -527,7 +569,7 @@ impl WorkerPool {
                     results.push(None);
                     continue;
                 }
-                let result = self.run_test(transform, config);
+                let result = self.run_test(transform, config, transformer);
                 stopped = should_stop(&result);
                 results.push(Some(result));
             }
@@ -544,7 +586,7 @@ impl WorkerPool {
             transforms.iter().collect(),
             num_workers,
             |worker_index, transform: &TransformResult| match workers[worker_index].lock() {
-                Ok(mut worker) => worker.run_test(transform, config),
+                Ok(mut worker) => worker.run_test(transform, config, transformer),
                 Err(e) => Err(anyhow::anyhow!("Worker lock poisoned: {}", e)),
             },
             || {
@@ -596,13 +638,19 @@ impl Drop for WorkerPool {
 
 /// Find the worker script bundled with jestd
 pub fn find_worker_script() -> Result<PathBuf> {
+    let script =
+        if std::env::var_os("RJEST_NATIVE_WORKER").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            "native-worker.cjs"
+        } else {
+            "worker.js"
+        };
     // Check relative to executable
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             let candidates = [
-                exe_dir.join("../lib/rjest-runtime/src/worker.js"),
-                exe_dir.join("../../crates/rjest-runtime/src/worker.js"),
-                exe_dir.join("worker.js"),
+                exe_dir.join("../lib/rjest-runtime/src").join(script),
+                exe_dir.join("../../crates/rjest-runtime/src").join(script),
+                exe_dir.join(script),
             ];
 
             for candidate in candidates {
@@ -615,7 +663,9 @@ pub fn find_worker_script() -> Result<PathBuf> {
 
     // Fallback for development
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let dev_path = PathBuf::from(manifest_dir).join("../rjest-runtime/src/worker.js");
+    let dev_path = PathBuf::from(manifest_dir)
+        .join("../rjest-runtime/src")
+        .join(script);
     if dev_path.exists() {
         return Ok(dev_path.canonicalize()?);
     }
@@ -646,6 +696,11 @@ mod tests {
     fn test_worker_config_default_values() {
         let config = WorkerConfig {
             root_dir: PathBuf::from("/test"),
+            ci: false,
+            worker_limit: 1,
+            coverage_dir: None,
+            module_name_mapper: Default::default(),
+            transform: Default::default(),
             setup_files: vec![],
             setup_files_after_env: vec![],
             test_timeout: 5000,
@@ -733,6 +788,11 @@ mod tests {
     fn test_worker_config_with_test_pattern() {
         let config = WorkerConfig {
             root_dir: PathBuf::from("/test"),
+            ci: false,
+            worker_limit: 1,
+            coverage_dir: None,
+            module_name_mapper: Default::default(),
+            transform: Default::default(),
             setup_files: vec![],
             setup_files_after_env: vec![],
             test_timeout: 5000,

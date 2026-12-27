@@ -6,6 +6,8 @@
 //! - Test results are properly formatted
 //! - Error handling for invalid projects
 
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;

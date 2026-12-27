@@ -16,13 +16,12 @@ impl Client {
     pub fn new() -> Result<Self> {
         let socket = Socket::new(Protocol::Req0).context("Failed to create socket")?;
 
-        // Set timeouts
+        // Never replay a long test batch while its worker is still running.
+        socket.set_opt::<nng::options::protocol::reqrep::ResendTime>(None)?;
+        socket.set_opt::<nng::options::RecvMaxSize>(128 * 1024 * 1024)?;
         socket
             .set_opt::<SendTimeout>(Some(DEFAULT_TIMEOUT))
             .context("Failed to set send timeout")?;
-        socket
-            .set_opt::<RecvTimeout>(Some(DEFAULT_TIMEOUT))
-            .context("Failed to set recv timeout")?;
 
         // Connect to daemon
         let addr = ipc_address();
@@ -35,6 +34,13 @@ impl Client {
 
     /// Send a request and wait for response using pooled connection
     pub fn send_request(&mut self, request: Request) -> Result<Response> {
+        let timeout = match &request {
+            Request::Run(_) | Request::WatchStart(_) | Request::WatchPoll(_) => {
+                Duration::from_secs(7200)
+            }
+            _ => DEFAULT_TIMEOUT,
+        };
+        self.socket.set_opt::<RecvTimeout>(Some(timeout))?;
         // Serialize and send request
         let request_bytes = serde_json::to_vec(&request).context("Failed to serialize request")?;
         self.socket

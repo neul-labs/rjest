@@ -1,8 +1,10 @@
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
+use std::{fs, io};
 use tracing::{debug, info};
 use walkdir::WalkDir;
 
@@ -10,63 +12,52 @@ use crate::config::JestConfig;
 use crate::rjest_util;
 use crate::transform::{ImportResolver, Transformer};
 
-/// How long to cache discovery results before re-scanning
-const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(5);
-
-// Global discovery cache
 lazy_static::lazy_static! {
-    static ref DISCOVERY_CACHE: Arc<RwLock<DiscoveryCache>> = Arc::new(RwLock::new(DiscoveryCache::new()));
+    static ref DISCOVERY_CACHE: RwLock<HashMap<PathBuf, Arc<CachedDiscovery>>> =
+        RwLock::new(HashMap::new());
 }
 
-/// Cached discovery result
 struct CachedDiscovery {
     test_files: Vec<PathBuf>,
-    timestamp: Instant,
+    directories: Vec<(PathBuf, DirectoryState)>,
     config_hash: u64,
 }
 
-/// Cache for test file discovery
-struct DiscoveryCache {
-    entries: HashMap<PathBuf, CachedDiscovery>,
+/// Keep every visited directory, including empty ones. Creating a subtree
+/// changes its nearest existing parent even if no known test file changed.
+#[derive(PartialEq)]
+enum DirectoryState {
+    Missing,
+    Modified(SystemTime),
+    Recent(Vec<(OsString, fs::FileType)>),
 }
 
-impl DiscoveryCache {
-    fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
+impl DirectoryState {
+    fn read(path: &Path) -> io::Result<Self> {
+        let metadata = match fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::Missing),
+            Err(err) => return Err(err),
+        };
+        if !metadata.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
         }
-    }
-
-    fn get(&self, root: &Path, config_hash: u64) -> Option<Vec<PathBuf>> {
-        if let Some(entry) = self.entries.get(root) {
-            if entry.config_hash == config_hash && entry.timestamp.elapsed() < DISCOVERY_CACHE_TTL {
-                debug!("Discovery cache hit for {}", root.display());
-                return Some(entry.test_files.clone());
-            }
+        let modified = metadata.modified()?;
+        // Two edits can share a filesystem timestamp. Until the timestamp
+        // is safely in the past, compare immediate names and types as well.
+        if modified
+            .elapsed()
+            .is_ok_and(|age| age >= Duration::from_secs(2))
+        {
+            return Ok(Self::Modified(modified));
         }
-        None
-    }
-
-    fn set(&mut self, root: PathBuf, test_files: Vec<PathBuf>, config_hash: u64) {
-        self.entries.insert(
-            root,
-            CachedDiscovery {
-                test_files,
-                timestamp: Instant::now(),
-                config_hash,
-            },
-        );
-    }
-
-    fn invalidate(&mut self, root: &Path) {
-        self.entries.remove(root);
-    }
-}
-
-/// Invalidate discovery cache for a root directory
-pub fn invalidate_discovery_cache(root: &Path) {
-    if let Ok(mut cache) = DISCOVERY_CACHE.write() {
-        cache.invalidate(root);
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            entries.push((entry.file_name(), entry.file_type()?));
+        }
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Ok(Self::Recent(entries))
     }
 }
 
@@ -88,72 +79,75 @@ impl TestDiscovery {
 
     /// Find all test files matching the configuration
     pub fn find_tests(&self) -> Result<Vec<PathBuf>> {
-        // Check cache first
-        if let Ok(cache) = DISCOVERY_CACHE.read() {
-            if let Some(cached) = cache.get(&self.config.root_dir, self.config_hash) {
-                info!("Using cached discovery ({} files)", cached.len());
-                return Ok(cached);
+        // Release the global lock before checking the filesystem.
+        let cached = DISCOVERY_CACHE
+            .read()
+            .ok()
+            .and_then(|cache| cache.get(&self.config.root_dir).cloned());
+        if let Some(cached) = cached {
+            if cached.config_hash == self.config_hash
+                && cached.directories.iter().all(|(path, state)| {
+                    DirectoryState::read(path).is_ok_and(|current| current == *state)
+                })
+            {
+                info!("Using cached discovery ({} files)", cached.test_files.len());
+                return Ok(cached.test_files.clone());
             }
         }
 
-        // Perform actual discovery
-        let test_files = self.discover_tests()?;
-
-        // Cache the results
-        if let Ok(mut cache) = DISCOVERY_CACHE.write() {
-            cache.set(
-                self.config.root_dir.clone(),
-                test_files.clone(),
-                self.config_hash,
-            );
-        }
-
-        Ok(test_files)
+        self.discover_tests()
     }
 
-    /// Actually discover test files (uncached)
+    fn roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.config
+            .roots
+            .iter()
+            .map(|root| self.config.root_dir.join(root))
+    }
+
+    fn is_test(&self, path: &Path) -> bool {
+        has_valid_extension(path, &self.config.module_file_extensions)
+            && self.config.is_test_file(path)
+    }
+
     fn discover_tests(&self) -> Result<Vec<PathBuf>> {
         let mut test_files = HashSet::new();
+        let mut directories = Vec::new();
+        let mut cacheable = true;
 
-        for root in &self.config.roots {
-            let root_path = if root.is_absolute() {
-                root.clone()
-            } else {
-                self.config.root_dir.join(root)
-            };
-
+        for root_path in self.roots() {
             debug!("Searching for tests in {}", root_path.display());
-
-            if !root_path.exists() {
-                debug!("Root path does not exist: {}", root_path.display());
+            if matches!(root_path.try_exists(), Ok(false)) {
+                directories.push((root_path, DirectoryState::Missing));
                 continue;
             }
-
             for entry in WalkDir::new(&root_path)
                 .follow_links(true)
                 .into_iter()
-                .filter_entry(|e| !is_hidden(e) && !is_node_modules(e))
+                .filter_entry(|e| is_visible(e.file_name()))
             {
-                let entry = match entry {
-                    Ok(e) => e,
-                    Err(_) => continue,
+                let Ok(entry) = entry else {
+                    // Preserve best-effort discovery, but never cache a partial walk.
+                    cacheable = false;
+                    continue;
                 };
 
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-
                 let path = entry.path();
-
-                // Check if file has a valid extension
-                if !has_valid_extension(path, &self.config.module_file_extensions) {
-                    continue;
-                }
-
-                // Check if file matches test patterns
-                if self.config.is_test_file(path) {
-                    debug!("Found test file: {}", path.display());
-                    test_files.insert(path.to_path_buf());
+                if entry.file_type().is_dir() {
+                    match DirectoryState::read(path) {
+                        Ok(DirectoryState::Missing) | Err(_) => cacheable = false,
+                        Ok(state) => directories.push((path.to_owned(), state)),
+                    }
+                } else if entry.file_type().is_file() {
+                    // A link target or a single-file root can disappear without
+                    // changing the timestamp of any directory we visited.
+                    if entry.path_is_symlink() || entry.depth() == 0 {
+                        cacheable = false;
+                    }
+                    if self.is_test(path) {
+                        debug!("Found test file: {}", path.display());
+                        test_files.insert(path.to_owned());
+                    }
                 }
             }
         }
@@ -161,8 +155,59 @@ impl TestDiscovery {
         let mut result: Vec<PathBuf> = test_files.into_iter().collect();
         result.sort();
 
+        if cacheable {
+            if let Ok(mut cache) = DISCOVERY_CACHE.write() {
+                cache.insert(
+                    self.config.root_dir.clone(),
+                    Arc::new(CachedDiscovery {
+                        test_files: result.clone(),
+                        directories,
+                        config_hash: self.config_hash,
+                    }),
+                );
+            }
+        }
         info!("Discovered {} test files", result.len());
         Ok(result)
+    }
+
+    /// Resolve explicit absolute test paths. An empty selection means all tests.
+    pub fn find_tests_by_path(&self, paths: &[String]) -> Result<Vec<PathBuf>> {
+        if paths.is_empty() {
+            return self.find_tests();
+        }
+
+        // The CLI's canonical invocation directory may use a Windows verbatim
+        // prefix. Accept either spelling and return the path the walk would emit.
+        let roots: Vec<_> = self
+            .roots()
+            .filter(|root| root.file_name().is_none_or(is_visible))
+            .filter_map(|root| Some((root.canonicalize().ok()?, root)))
+            .collect();
+        let mut files = Vec::with_capacity(paths.len());
+        for requested in paths {
+            let path = Path::new(requested);
+            let selected = roots.iter().find_map(|(canonical_root, root)| {
+                let relative = path
+                    .strip_prefix(root)
+                    .or_else(|_| path.strip_prefix(canonical_root))
+                    .ok()?;
+                if !path.is_absolute() || !relative.iter().all(is_visible) {
+                    return None;
+                }
+                let file = root.join(relative);
+                (self.is_test(&file)
+                    && file.is_file()
+                    && file
+                        .canonicalize()
+                        .is_ok_and(|resolved| resolved.starts_with(canonical_root)))
+                .then_some(file)
+            });
+            files.push(selected.ok_or_else(|| anyhow::anyhow!("Unknown test path: {requested}"))?);
+        }
+        files.sort();
+        files.dedup();
+        Ok(files)
     }
 
     /// Find tests matching specific patterns
@@ -220,9 +265,6 @@ impl TestDiscovery {
             extensions: &self.config.module_file_extensions,
             removed: &removed,
         };
-        // The short-lived discovery cache may predate a newly added or
-        // renamed test. Keep transform entries, but refresh the graph roots.
-        invalidate_discovery_cache(&self.config.root_dir);
         let tests = self.find_tests_matching(patterns)?;
         let paths = tests
             .iter()
@@ -285,36 +327,17 @@ fn compute_config_hash(config: &JestConfig) -> u64 {
     let mut hasher = DefaultHasher::new();
 
     // Hash key config fields that affect discovery
-    for root in &config.roots {
-        root.to_string_lossy().hash(&mut hasher);
-    }
-    for ext in &config.module_file_extensions {
-        ext.hash(&mut hasher);
-    }
-    for pattern in &config.test_match {
-        pattern.hash(&mut hasher);
-    }
-    for regex in &config.test_regex {
-        regex.hash(&mut hasher);
-    }
+    config.roots.hash(&mut hasher);
+    config.module_file_extensions.hash(&mut hasher);
+    config.test_match.hash(&mut hasher);
+    config.test_regex.hash(&mut hasher);
+    config.test_path_ignore_patterns.hash(&mut hasher);
 
     hasher.finish()
 }
 
-fn is_hidden(entry: &walkdir::DirEntry) -> bool {
-    entry
-        .file_name()
-        .to_str()
-        .map(|s| s.starts_with('.'))
-        .unwrap_or(false)
-}
-
-fn is_node_modules(entry: &walkdir::DirEntry) -> bool {
-    entry
-        .file_name()
-        .to_str()
-        .map(|s| s == "node_modules")
-        .unwrap_or(false)
+fn is_visible(name: &OsStr) -> bool {
+    !name.to_string_lossy().starts_with('.') && name != "node_modules"
 }
 
 fn has_valid_extension(path: &Path, extensions: &[String]) -> bool {
@@ -331,36 +354,11 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn test_is_hidden() {
-        // Create a temp directory structure to test is_hidden
-        let temp_dir = TempDir::new().unwrap();
-        let base = temp_dir.path();
-
-        // Create a hidden file
-        let hidden_path = base.join(".hidden");
-        fs::write(&hidden_path, "").unwrap();
-
-        // Create a normal file
-        let normal_path = base.join("normal.txt");
-        fs::write(&normal_path, "").unwrap();
-
-        // Create a nested hidden file
-        let nested_hidden = base.join("subdir").join(".gitignore");
-        fs::create_dir_all(nested_hidden.parent().unwrap()).unwrap();
-        fs::write(&nested_hidden, "").unwrap();
-
-        // Test using walkdir to get DirEntry objects
-        for entry in walkdir::WalkDir::new(base) {
-            let entry = entry.unwrap();
-            if entry.file_name().to_string_lossy() == ".hidden" {
-                assert!(is_hidden(&entry), "Hidden file should be detected");
-            } else if entry.file_name().to_string_lossy() == "normal.txt" {
-                assert!(
-                    !is_hidden(&entry),
-                    "Normal file should not be detected as hidden"
-                );
-            }
-        }
+    fn test_is_visible() {
+        assert!(is_visible(OsStr::new("normal.txt")));
+        assert!(!is_visible(OsStr::new(".hidden")));
+        assert!(!is_visible(OsStr::new("node_modules")));
+        assert!(!is_visible(OsStr::new("..")));
     }
 
     #[test]
@@ -406,6 +404,30 @@ mod tests {
             path
         }
 
+        fn with_roots() -> Self {
+            let mut p = Self::new();
+            let mut config = p.discovery.config;
+            config.roots = vec!["cases".into(), p.dir.path().join("more")];
+            config.module_file_extensions = vec!["js".into()];
+            config.test_path_ignore_patterns = vec![r"[/\\]ignored[/\\]".into()];
+            config.patterns = None;
+            config.compile_patterns();
+            p.discovery = TestDiscovery::new(config);
+            p
+        }
+
+        fn exact(&self, paths: &[&Path]) -> Result<Vec<PathBuf>> {
+            let paths = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            self.discovery.find_tests_by_path(&paths)
+        }
+
+        fn cached(&self) -> Arc<CachedDiscovery> {
+            DISCOVERY_CACHE.read().unwrap()[self.dir.path()].clone()
+        }
+
         fn related(&self, files: &[&str]) -> Vec<PathBuf> {
             let files = files.iter().map(PathBuf::from).collect::<Vec<_>>();
             self.discovery
@@ -417,6 +439,142 @@ mod tests {
                 )
                 .unwrap()
         }
+    }
+
+    #[test]
+    fn filtered_and_all_test_runs_share_an_unfiltered_cache() {
+        let p = Project::with_roots();
+        let a = p.write("cases/alpha.test.js", "");
+        let b = p.write("more/beta.test.js", "");
+        assert_eq!(
+            p.discovery
+                .find_tests_matching(&["alpha.test.js".into()])
+                .unwrap(),
+            std::slice::from_ref(&a)
+        );
+        let cached = p.cached();
+        assert_eq!(p.exact(&[]).unwrap(), [a, b.clone()]);
+        assert!(Arc::ptr_eq(&cached, &p.cached()));
+        assert_eq!(p.exact(&[&b, &b]).unwrap(), [b]);
+    }
+
+    #[test]
+    fn discovery_tracks_new_roots_empty_directories_renames_and_deletions() {
+        let p = Project::with_roots();
+        fs::create_dir_all(p.dir.path().join("cases/empty")).unwrap();
+        assert!(p.discovery.find_tests().unwrap().is_empty());
+        let first = p.write("cases/empty/one.test.js", "");
+        assert_eq!(
+            p.discovery.find_tests().unwrap(),
+            std::slice::from_ref(&first)
+        );
+        let renamed = first.with_file_name("two.test.js");
+        fs::rename(&first, &renamed).unwrap();
+        assert_eq!(
+            p.discovery.find_tests().unwrap(),
+            std::slice::from_ref(&renamed)
+        );
+        let nested = p.write("cases/empty/new/subdir/three.test.js", "");
+        assert_eq!(
+            p.discovery.find_tests().unwrap(),
+            [nested.clone(), renamed.clone()]
+        );
+        fs::remove_file(renamed).unwrap();
+        assert_eq!(
+            p.discovery.find_tests().unwrap(),
+            std::slice::from_ref(&nested)
+        );
+        let new_root = p.write("more/four.test.js", "");
+        assert_eq!(p.discovery.find_tests().unwrap(), [nested, new_root]);
+    }
+
+    #[test]
+    fn exact_selection_uses_live_paths_without_refreshing_the_project() {
+        let p = Project::with_roots();
+        let existing = p.write("cases/old.test.js", "");
+        assert_eq!(
+            p.exact(&[&existing]).unwrap(),
+            std::slice::from_ref(&existing)
+        );
+        assert!(!DISCOVERY_CACHE.read().unwrap().contains_key(p.dir.path()));
+        p.discovery.find_tests().unwrap();
+        let cached = p.cached();
+        let new = p.write("cases/new/nested/added.test.js", "");
+        assert_eq!(
+            p.exact(&[&existing, &new]).unwrap(),
+            [new.clone(), existing.clone()]
+        );
+        let renamed = new.with_file_name("renamed.test.js");
+        fs::rename(&new, &renamed).unwrap();
+        assert!(p.exact(&[&existing, &new]).is_err());
+        assert_eq!(p.exact(&[&renamed]).unwrap(), [renamed]);
+        fs::remove_file(&existing).unwrap();
+        assert!(p.exact(&[&existing]).is_err());
+        assert!(Arc::ptr_eq(&cached, &p.cached()));
+    }
+
+    #[test]
+    fn exact_selection_matches_globs_from_a_canonical_invocation_directory() {
+        let p = Project::with_roots();
+        let file = p.write("cases/nested/sample.test.js", "");
+        let mut config = p.discovery.config;
+        config.test_regex.clear();
+        config.test_match = vec!["**/cases/**/*.test.js".into()];
+        config.patterns = None;
+        config.compile_patterns();
+        let discovery = TestDiscovery::new(config);
+        let requested = p
+            .dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("cases/nested/sample.test.js");
+        let paths = [
+            requested.to_string_lossy().into_owned(),
+            file.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(
+            discovery.find_tests_by_path(&paths).unwrap(),
+            std::slice::from_ref(&file)
+        );
+        assert_eq!(discovery.find_tests().unwrap(), [file]);
+    }
+
+    #[test]
+    fn exact_selection_rejects_an_entire_request_if_one_path_is_not_a_test() {
+        let p = Project::with_roots();
+        let good = p.write("cases/good.test.js", "");
+        for invalid in [
+            "cases/.hidden/hidden.test.js",
+            "cases/node_modules/dependency.test.js",
+            "cases/ignored/skipped.test.js",
+            "cases/helper.js",
+            "more/other.test.ts",
+            "outside.test.js",
+        ] {
+            let path = p.write(invalid, "");
+            assert!(p.exact(&[&good, &path]).is_err(), "accepted {invalid}");
+        }
+        let directory = p.dir.path().join("cases/dir.test.js");
+        fs::create_dir(&directory).unwrap();
+        assert!(p.exact(&[&directory]).is_err());
+        assert!(p
+            .exact(&[&p.dir.path().join("cases/../outside.test.js")])
+            .is_err());
+        assert!(p.exact(&[Path::new("good.test.js")]).is_err());
+        assert_eq!(p.discovery.find_tests().unwrap(), [good]);
+    }
+
+    #[test]
+    fn discovery_cache_respects_new_ignore_patterns() {
+        let p = Project::with_roots();
+        let test = p.write("cases/good.test.js", "");
+        assert_eq!(p.discovery.find_tests().unwrap(), [test]);
+        let mut config = p.discovery.config;
+        config.test_path_ignore_patterns.push(r"good\.test".into());
+        config.patterns = None;
+        config.compile_patterns();
+        assert!(TestDiscovery::new(config).find_tests().unwrap().is_empty());
     }
 
     #[test]

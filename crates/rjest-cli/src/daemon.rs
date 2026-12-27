@@ -58,7 +58,7 @@ fn start() -> Result<()> {
     // Find the jestd binary - it should be alongside this binary
     let current_exe = std::env::current_exe()?;
     let bin_dir = current_exe.parent().context("No parent directory")?;
-    let jestd_path = bin_dir.join("jestd");
+    let jestd_path = bin_dir.join(format!("jestd{}", std::env::consts::EXE_SUFFIX));
 
     if !jestd_path.exists() {
         anyhow::bail!(
@@ -68,7 +68,13 @@ fn start() -> Result<()> {
     }
 
     // Spawn daemon in background
-    Command::new(&jestd_path)
+    let mut command = Command::new(&jestd_path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -129,7 +135,11 @@ pub fn stop() -> Result<()> {
                     return Ok(());
                 }
 
-                let response = client::send_request(Request::Shutdown)?;
+                let response = match client::send_request(Request::Shutdown) {
+                    // The Windows pipe may close before the final ACK is delivered.
+                    Err(_) if !client::ping()? => return Ok(()),
+                    result => result?,
+                };
                 match response {
                     Response::ShuttingDown => {
                         println!("Daemon stopping...");
@@ -147,18 +157,12 @@ pub fn stop() -> Result<()> {
             }
             DaemonManagerState::Stopping { attempt } => {
                 if attempt > MAX_STOP_ATTEMPTS {
-                    // Force remove socket if daemon didn't clean up
-                    let sock = socket_path();
-                    if sock.exists() {
-                        std::fs::remove_file(&sock).ok();
-                    }
-                    println!("Daemon stopped (forced)");
-                    return Ok(());
+                    anyhow::bail!("Timed out waiting for daemon shutdown");
                 }
 
                 thread::sleep(Duration::from_millis(STOP_POLL_INTERVAL_MS));
                 let sock = socket_path();
-                if !sock.exists() {
+                if !sock.exists() || !client::ping()? {
                     println!("Daemon stopped");
                     return Ok(());
                 }

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Opt-in native Node worker with SWC transforms, ordered module mappings, local asset transformers and Istanbul coverage.
+- CI sharding, test path filters and explicit test file selection.
 - `jest.setTimeout()` is now supported.
 - Failures now include the file and line of the failing assertion.
 - Added the remaining call and return matchers for mocks to the built-in `expect`.
@@ -17,9 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The docs site now marks options and APIs that rjest does not implement yet.
 - Colour output now follows TTY detection, `NO_COLOR` and `--colors`/`--no-colors`.
 - Changed and related test selection follows local imports ([#29](https://github.com/neul-labs/rjest/pull/29)).
-- Daemon runs warn that `--coverage` is not supported instead of ignoring it silently ([#37](https://github.com/neul-labs/rjest/pull/37)).
+- The native worker collects coverage for single projects. Other workers report an error when coverage is requested.
 
 ### Fixed
+- Config selection, worker limits and watch reruns now respect the current request on a warm daemon.
 - `toMatchInlineSnapshot()` with no recorded snapshot now fails with an explanation instead of passing.
 - `--bail` and the config's `bail` are honoured by the daemon ([#27](https://github.com/neul-labs/rjest/pull/27)).
 - Configs that use `[transformer, options]` entries in `transform`, as ts-jest recommends, now load.

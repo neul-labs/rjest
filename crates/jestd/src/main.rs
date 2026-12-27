@@ -14,6 +14,20 @@ mod transform;
 mod watch;
 mod worker;
 
+fn node_command() -> std::process::Command {
+    let command = std::process::Command::new("node");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = command;
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    command
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // Initialize structured logging with environment filter

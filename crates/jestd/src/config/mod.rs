@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
+use indexmap::IndexMap;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tracing::{debug, info};
 
 /// Cached compiled patterns for JestConfig
@@ -28,12 +28,12 @@ pub struct JestConfig {
     pub test_path_ignore_patterns: Vec<String>,
     pub module_file_extensions: Vec<String>,
     #[serde(default)]
-    pub module_name_mapper: HashMap<String, String>,
+    pub module_name_mapper: IndexMap<String, MapperTarget>,
     pub module_directories: Vec<String>,
     #[serde(default)]
     pub module_paths: Vec<String>,
     #[serde(default)]
-    pub transform: HashMap<String, TransformEntry>,
+    pub transform: IndexMap<String, TransformEntry>,
     pub transform_ignore_patterns: Vec<String>,
     #[serde(default)]
     pub setup_files: Vec<PathBuf>,
@@ -49,7 +49,11 @@ pub struct JestConfig {
     pub collect_coverage_from: Option<Vec<String>>,
     pub coverage_directory: PathBuf,
     pub coverage_path_ignore_patterns: Vec<String>,
-    pub coverage_reporters: Vec<String>,
+    pub coverage_reporters: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub coverage_threshold: Option<serde_json::Value>,
+    #[serde(default)]
+    pub config_files: Vec<PathBuf>,
     #[serde(default)]
     pub snapshot_serializers: Vec<String>,
     #[serde(default = "default_timeout")]
@@ -74,8 +78,15 @@ pub struct JestConfig {
     pub patterns: Option<JestConfigPatterns>,
 }
 
-/// A `transform` value: a transformer path, or a `[path, options]` pair.
-/// The daemon compiles files with SWC, so neither part is used beyond loading the config.
+/// Jest tries replacement paths in order for the first matching expression.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MapperTarget {
+    Single(String),
+    Candidates(Vec<String>),
+}
+
+/// JavaScript and TypeScript use SWC. Asset transformers run in the worker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TransformEntry {
@@ -157,48 +168,7 @@ impl JestConfig {
         }
         self.patterns.as_ref().unwrap()
     }
-    /// Load Jest configuration for a project by invoking Node
-    pub fn load(project_root: &Path) -> Result<Self> {
-        info!("Loading Jest config for {}", project_root.display());
-
-        // Find the config loader script
-        let loader_script = find_config_loader()?;
-
-        // Run the Node script (blocking)
-        let output = Command::new("node")
-            .arg(&loader_script)
-            .arg(project_root)
-            .current_dir(project_root)
-            .output()
-            .context("Failed to execute config loader")?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("Config loader failed: {}", stderr);
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        debug!("Config loader output: {}", stdout);
-
-        // Check for error response
-        if let Ok(error) = serde_json::from_str::<ConfigError>(&stdout) {
-            if error.error {
-                anyhow::bail!("Failed to load config: {}", error.message);
-            }
-        }
-
-        let mut config: JestConfig =
-            serde_json::from_str(&stdout).context("Failed to parse config JSON")?;
-
-        // Compile regex patterns upfront for efficient matching
-        config.compile_patterns();
-
-        info!("Loaded config with {} roots", config.roots.len());
-        Ok(config)
-    }
-
-    /// Async version of load using tokio::process
-    pub async fn load_async(project_root: &Path) -> Result<Self> {
+    pub async fn load_async(project_root: &Path, selected: Option<&str>, ci: bool) -> Result<Self> {
         use tokio::process::Command;
 
         info!(
@@ -210,9 +180,14 @@ impl JestConfig {
         let loader_script = find_config_loader()?;
 
         // Run the Node script asynchronously
-        let output = Command::new("node")
+        let mut command = Command::from(crate::node_command());
+        if ci {
+            command.env("CI", "true");
+        }
+        let output = command
             .arg(&loader_script)
             .arg(project_root)
+            .args(selected)
             .current_dir(project_root)
             .output()
             .await
@@ -278,8 +253,12 @@ impl JestConfig {
         }
 
         // Related-test queries refresh discovery, so compile globs once per config.
+        #[cfg(windows)]
+        let glob_path = path_str.replace('\\', "/");
+        #[cfg(not(windows))]
+        let glob_path = &path_str;
         for pattern in &patterns.test_match_compiled {
-            if pattern.is_match(&path_str) {
+            if pattern.is_match(&glob_path) {
                 return true;
             }
         }
@@ -302,7 +281,7 @@ struct ConfigError {
 }
 
 /// Find the config loader script bundled with jestd
-fn find_config_loader() -> Result<PathBuf> {
+pub(crate) fn find_config_loader() -> Result<PathBuf> {
     // First, check relative to the executable
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
@@ -364,6 +343,20 @@ mod tests {
         assert_eq!(config_with(r#", "bail": 3"#).bail, 3);
         assert_eq!(config_with(r#", "bail": true"#).bail, 1);
         assert_eq!(config_with(r#", "bail": false"#).bail, 0);
+    }
+
+    #[test]
+    fn preserves_mapping_order_and_fallbacks() {
+        let config = config_with(
+            r#", "moduleNameMapper": {"^z$": ["first", "second"], ".*": "last"},
+                "transform": {"z$": "one", ".*": ["two", {}]}"#,
+        );
+        assert_eq!(config.module_name_mapper.keys().next().unwrap(), "^z$");
+        assert_eq!(
+            config.module_name_mapper["^z$"],
+            MapperTarget::Candidates(vec!["first".into(), "second".into()])
+        );
+        assert_eq!(config.transform.keys().next().unwrap(), "z$");
     }
 
     #[test]

@@ -6,6 +6,8 @@
 //! - Shutdown works correctly
 //! - Health check returns valid response
 
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
