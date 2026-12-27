@@ -1345,11 +1345,54 @@ jestGlobals.test.todo = function (name) {
   });
 };
 
-jestGlobals.test.each = function(cases) {
+function eachTableRows(rawStrings, values) {
+  const headerLine = String(rawStrings[0] || '')
+    .split('\n')
+    .map(line => line.trim())
+    .find(line => line.length > 0);
+  const keys = headerLine ? headerLine.split('|').map(key => key.trim()).filter(Boolean) : [];
+  if (keys.length === 0) {
+    throw new Error('Each table template must have a header with column names');
+  }
+  if (values.length % keys.length !== 0) {
+    throw new Error(`Not enough arguments supplied for given headings: ${keys.join(' | ')}`);
+  }
+  const rows = [];
+  for (let i = 0; i < values.length; i += keys.length) {
+    const row = {};
+    keys.forEach((key, index) => {
+      row[key] = values[i + index];
+    });
+    rows.push(row);
+  }
+  return rows;
+}
+
+function eachTitle(name, row) {
+  return name.replace(/\$([\w.]+)/g, (match, path) => {
+    let value = row;
+    for (const part of path.split('.')) {
+      if (value === undefined || value === null) return match;
+      value = value[part];
+    }
+    return value === undefined ? match : typeof value === 'object' ? JSON.stringify(value) : String(value);
+  });
+}
+
+jestGlobals.test.each = function(cases, ...values) {
+  const isTemplate = Array.isArray(cases) && Array.isArray(cases.raw);
   return function(name, fn) {
-    for (const args of cases) {
-      const testName = name.replace(/%s/g, () => String(args.shift?.() ?? args));
-      jestGlobals.test(testName, () => fn(...(Array.isArray(args) ? args : [args])));
+    if (isTemplate) {
+      for (const row of eachTableRows(cases.raw, values)) {
+        jestGlobals.test(eachTitle(name, row), () => fn(row));
+      }
+      return;
+    }
+    for (const row of cases) {
+      const args = Array.isArray(row) ? row : [row];
+      let index = 0;
+      const testName = name.replace(/%s/g, () => String(args[index++] ?? row));
+      jestGlobals.test(testName, () => fn(...args));
     }
   };
 };
@@ -1365,11 +1408,20 @@ jestGlobals.describe.skip = function (name, fn) {
   currentDescribe.pop();
 };
 jestGlobals.describe.only = jestGlobals.describe;
-jestGlobals.describe.each = function(cases) {
+jestGlobals.describe.each = function(cases, ...values) {
+  const isTemplate = Array.isArray(cases) && Array.isArray(cases.raw);
   return function(name, fn) {
-    for (const args of cases) {
-      const suiteName = name.replace(/%s/g, () => String(args.shift?.() ?? args));
-      jestGlobals.describe(suiteName, () => fn(...(Array.isArray(args) ? args : [args])));
+    if (isTemplate) {
+      for (const row of eachTableRows(cases.raw, values)) {
+        jestGlobals.describe(eachTitle(name, row), () => fn(row));
+      }
+      return;
+    }
+    for (const row of cases) {
+      const args = Array.isArray(row) ? row : [row];
+      let index = 0;
+      const suiteName = name.replace(/%s/g, () => String(args[index++] ?? row));
+      jestGlobals.describe(suiteName, () => fn(...args));
     }
   };
 };
