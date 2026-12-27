@@ -463,6 +463,25 @@ async fn handle_request(msg: &[u8], state: &Arc<DaemonState>) -> Response {
             }
         }
 
+        Request::ShowConfig(req) => {
+            let project_root = std::path::PathBuf::from(&req.project_root);
+            match state.get_or_load_config_async(&project_root).await {
+                Ok(config) => match serde_json::to_value(&*config) {
+                    Ok(value) => Response::ShowConfig(value),
+                    Err(e) => Response::Error(ErrorResponse {
+                        code: ErrorCode::InternalError,
+                        message: format!("Failed to serialize config: {}", e),
+                        details: None,
+                    }),
+                },
+                Err(e) => Response::Error(ErrorResponse {
+                    code: ErrorCode::ConfigError,
+                    message: format!("Failed to load config: {}", e),
+                    details: None,
+                }),
+            }
+        }
+
         Request::Health => {
             debug!("Handling health check");
             let health_start = Instant::now();

@@ -25,6 +25,24 @@ fn main() -> Result<()> {
     if args.daemon_health {
         return daemon::health();
     }
+    if args.show_config {
+        daemon::ensure_running()?;
+        let project_root = std::env::current_dir()?.to_string_lossy().to_string();
+        let response = client::send_request(rjest_protocol::Request::ShowConfig(
+            rjest_protocol::ShowConfigRequest { project_root },
+        ))?;
+        match response {
+            rjest_protocol::Response::ShowConfig(config) => {
+                println!("{}", serde_json::to_string_pretty(&config)?);
+                return Ok(());
+            }
+            rjest_protocol::Response::Error(err) => {
+                eprintln!("Error showing config: {}", err.message);
+                std::process::exit(1);
+            }
+            _ => anyhow::bail!("Unexpected response to --showConfig"),
+        }
+    }
 
     // Handle fallback to upstream Jest
     if args.fallback_to_jest || std::env::var("RJEST_FALLBACK").is_ok() {

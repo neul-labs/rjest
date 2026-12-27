@@ -61,6 +61,8 @@ pub enum Request {
     Status,
     /// Health check with detailed diagnostics
     Health,
+    /// Get the resolved configuration for a project
+    ShowConfig(ShowConfigRequest),
     /// Shutdown the daemon
     Shutdown,
 }
@@ -83,10 +85,19 @@ pub enum Response {
     Status(StatusResponse),
     /// Health check response
     Health(HealthResponse),
+    /// Resolved configuration as JSON
+    ShowConfig(serde_json::Value),
     /// Acknowledgment of shutdown request
     ShuttingDown,
     /// Error occurred processing request
     Error(ErrorResponse),
+}
+
+/// Request the resolved configuration for a project
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShowConfigRequest {
+    /// Absolute path to project root
+    pub project_root: String,
 }
 
 /// Request to run tests
