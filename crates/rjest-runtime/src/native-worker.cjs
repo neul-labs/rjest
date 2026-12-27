@@ -11,6 +11,25 @@ const createAssertions = require('./assertions.cjs');
 process.stdout.write = process.stderr.write.bind(process.stderr);
 process.env.NODE_ENV ??= 'test';
 process.env.JEST_WORKER_ID ??= '1';
+
+// Accessing a Node stream can switch a Unix pipe into nonblocking mode.
+// Retry only the interrupted operation. Abandoning a partial transform
+// would leave its reply in the pipe for the next suite.
+const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
+function pipeIO(operation) {
+  let delay = 1;
+  for (;;) {
+    try {
+      return operation();
+    } catch (error) {
+      if (error.code === 'EINTR') continue;
+      if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK') throw error;
+      Atomics.wait(waitBuffer, 0, 0, delay);
+      delay = Math.min(delay * 2, 32);
+    }
+  }
+}
+
 function send(value) {
   // JS table labels can contain lone UTF-16 surrogates. Rust strings require
   // Unicode scalar values, so show the offending code unit as an escape.
@@ -20,7 +39,7 @@ function send(value) {
   });
   const data = Buffer.from(json + '\n');
   for (let offset = 0; offset < data.length;)
-    offset += fs.writeSync(1, data, offset, data.length - offset);
+    offset += pipeIO(() => fs.writeSync(1, data, offset, data.length - offset));
 }
 function receive() {
   const chunks = [];
@@ -28,7 +47,7 @@ function receive() {
   // frame is always the last byte in a read.
   for (;;) {
     const buf = Buffer.allocUnsafe(65536);
-    const n = fs.readSync(0, buf, 0, buf.length, null);
+    const n = pipeIO(() => fs.readSync(0, buf, 0, buf.length, null));
     if (!n) return null;
     chunks.push(buf.subarray(0, n));
     if (buf[n - 1] === 10) return JSON.parse(Buffer.concat(chunks).toString());

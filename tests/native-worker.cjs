@@ -7,6 +7,41 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 const test = require('node:test');
 
+test('worker retries transient pipe errors without losing partial frames', { timeout: 10000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-pipe-'));
+  const preload = path.join(dir, 'pipes.cjs');
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs');
+    for (const [name, fd] of [['readSync', 0], ['writeSync', 1]]) {
+      const original = fs[name];
+      let calls = 0;
+      fs[name] = function (file, buffer, offset, length, position) {
+        if (file !== fd) return original.apply(this, arguments);
+        calls++;
+        if (calls === 2 || calls === 3) {
+          throw Object.assign(new Error('interrupted pipe'), { code: calls === 2 ? 'EAGAIN' : 'EINTR' });
+        }
+        return original(file, buffer, offset, Math.min(5, length), position);
+      };
+    }
+  `);
+  const child = spawn(process.execPath, [
+    '--require', preload, require.resolve('../crates/rjest-runtime/src/native-worker.cjs'),
+  ], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => {
+    child.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  for (const [type, response] of [['ping', 'pong'], ['warmup', 'warmed']]) {
+    child.stdin.write(JSON.stringify({ type }) + '\n');
+    const line = await lines.next();
+    assert.equal(line.done, false);
+    assert.deepEqual(JSON.parse(line.value), { type: response });
+  }
+  child.stdin.end();
+});
+
 // Use a stand-in compiler to exercise the worker protocol independently of
 // the Rust build. These inputs deliberately contain no TypeScript syntax.
 test(
