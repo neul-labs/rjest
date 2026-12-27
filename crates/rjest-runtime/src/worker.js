@@ -904,43 +904,60 @@ const realClearTimeout = global.clearTimeout;
 const realClearInterval = global.clearInterval;
 const realDate = Date;
 
-function installFakeTimers() {
+function installFakeTimers(options = {}) {
+  const config = options && typeof options === 'object' ? options : {};
   fakeTimersEnabled = true;
-  fakeTime = Date.now();
+  if (config.now !== undefined) {
+    fakeTime = config.now instanceof realDate ? config.now.getTime() : Number(config.now);
+  } else {
+    fakeTime = realDate.now();
+  }
   timers = [];
 
-  global.setTimeout = (fn, delay, ...args) => {
-    const id = timerIdCounter++;
-    timers.push({ id, fn, time: fakeTime + (delay || 0), args, type: 'timeout' });
-    return id;
-  };
+  const doNotFake = new Set(Array.isArray(config.doNotFake) ? config.doNotFake : []);
 
-  global.setInterval = (fn, delay, ...args) => {
-    const id = timerIdCounter++;
-    timers.push({ id, fn, time: fakeTime + (delay || 0), delay, args, type: 'interval' });
-    return id;
-  };
+  if (!doNotFake.has('setTimeout')) {
+    global.setTimeout = (fn, delay, ...args) => {
+      const id = timerIdCounter++;
+      timers.push({ id, fn, time: fakeTime + (delay || 0), args, type: 'timeout' });
+      return id;
+    };
+  }
 
-  global.clearTimeout = (id) => {
-    timers = timers.filter(t => t.id !== id);
-  };
+  if (!doNotFake.has('setInterval')) {
+    global.setInterval = (fn, delay, ...args) => {
+      const id = timerIdCounter++;
+      timers.push({ id, fn, time: fakeTime + (delay || 0), delay, args, type: 'interval' });
+      return id;
+    };
+  }
 
-  global.clearInterval = (id) => {
-    timers = timers.filter(t => t.id !== id);
-  };
+  if (!doNotFake.has('clearTimeout')) {
+    global.clearTimeout = (id) => {
+      timers = timers.filter(t => t.id !== id);
+    };
+  }
 
-  global.Date = class extends realDate {
-    constructor(...args) {
-      if (args.length === 0) {
-        super(fakeTime);
-      } else {
-        super(...args);
+  if (!doNotFake.has('clearInterval')) {
+    global.clearInterval = (id) => {
+      timers = timers.filter(t => t.id !== id);
+    };
+  }
+
+  if (!doNotFake.has('Date')) {
+    global.Date = class extends realDate {
+      constructor(...args) {
+        if (args.length === 0) {
+          super(fakeTime);
+        } else {
+          super(...args);
+        }
       }
-    }
-    static now() {
-      return fakeTime;
-    }
-  };
+      static now() {
+        return fakeTime;
+      }
+    };
+  }
 }
 
 function uninstallFakeTimers() {
@@ -1259,8 +1276,8 @@ const jestGlobals = {
       }
     },
 
-    useFakeTimers() {
-      installFakeTimers();
+    useFakeTimers(options) {
+      installFakeTimers(options);
       return jestGlobals.jest;
     },
 
@@ -1481,10 +1498,6 @@ async function runTestFile(request) {
     const context = {
       ...jestGlobals,
       console,
-      setTimeout: global.setTimeout,
-      setInterval: global.setInterval,
-      clearTimeout: global.clearTimeout,
-      clearInterval: global.clearInterval,
       setImmediate,
       clearImmediate,
       Buffer,
@@ -1496,6 +1509,17 @@ async function runTestFile(request) {
       module: { exports: {} },
       exports: {},
     };
+
+    // Timers and Date are resolved at call time so jest.useFakeTimers()
+    // installed after this context is created still applies inside the test.
+    for (const name of ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date']) {
+      Object.defineProperty(context, name, {
+        configurable: true,
+        enumerable: true,
+        get() { return global[name]; },
+        set(value) { global[name] = value; },
+      });
+    }
 
     // Create VM context
     const vmContext = vm.createContext(context);
