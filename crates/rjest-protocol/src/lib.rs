@@ -44,6 +44,13 @@ where
 }
 
 /// Request sent from CLI to daemon
+/// Directory where the daemon caches transforms
+pub fn cache_dir() -> std::path::PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+        .join("rjest")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Request {

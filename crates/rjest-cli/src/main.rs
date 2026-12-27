@@ -11,6 +11,16 @@ use clap::Parser;
 fn main() -> Result<()> {
     let args = Args::parse();
 
+    if args.clear_cache {
+        daemon::stop().ok();
+        let dir = rjest_protocol::cache_dir();
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        println!("Cleared {}", dir.display());
+        return Ok(());
+    }
+
     // Handle daemon management commands
     if args.daemon_status {
         return daemon::status();

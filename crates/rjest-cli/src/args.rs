@@ -83,6 +83,10 @@ pub struct Args {
     #[arg(long = "passWithNoTests")]
     pub pass_with_no_tests: bool,
 
+    /// Delete the transform cache and exit
+    #[arg(long = "clearCache")]
+    pub clear_cache: bool,
+
     /// Force fallback to upstream Jest
     #[arg(long = "fallback-to-jest")]
     pub fallback_to_jest: bool,
@@ -324,6 +328,12 @@ mod tests {
     #[test]
     fn verbose() {
         assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn clear_cache() {
+        let args = Args::try_parse_from(["jest", "--clearCache"]).unwrap();
+        assert!(args.clear_cache);
     }
 
     #[test]

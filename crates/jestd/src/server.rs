@@ -94,9 +94,7 @@ struct DaemonState {
 
 impl DaemonState {
     fn new() -> Self {
-        let cache_dir = dirs::cache_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join("rjest");
+        let cache_dir = rjest_protocol::cache_dir();
 
         Self {
             start_time: Instant::now(),
