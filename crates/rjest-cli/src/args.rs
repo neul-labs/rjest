@@ -79,6 +79,14 @@ pub struct Args {
     #[arg(short = 't', long = "testNamePattern")]
     pub test_name_pattern: Option<String>,
 
+    /// Run only test files matching this pattern (Jest 29 spelling)
+    #[arg(long = "testPathPattern", num_args = 1..)]
+    pub test_path_pattern: Vec<String>,
+
+    /// Run only test files matching these patterns (Jest 30 spelling)
+    #[arg(long = "testPathPatterns", num_args = 1..)]
+    pub test_path_patterns: Vec<String>,
+
     /// Exit with code 0 instead of 1 when no test files are found
     #[arg(long = "passWithNoTests")]
     pub pass_with_no_tests: bool,
@@ -109,9 +117,13 @@ impl Args {
     pub fn to_run_request(&self) -> Result<RunRequest> {
         let project_root = std::env::current_dir()?.to_string_lossy().to_string();
 
+        let mut patterns = self.patterns.clone();
+        patterns.extend(self.test_path_pattern.iter().cloned());
+        patterns.extend(self.test_path_patterns.iter().cloned());
+
         Ok(RunRequest {
             project_root,
-            patterns: self.patterns.clone(),
+            patterns,
             flags: self.to_run_flags(),
         })
     }
@@ -324,6 +336,24 @@ mod tests {
     #[test]
     fn verbose() {
         assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn test_path_pattern_adds_to_request_patterns() {
+        let args = Args::try_parse_from(["jest", "--testPathPattern", "src/math"]).unwrap();
+        assert_eq!(args.to_run_request().unwrap().patterns, vec!["src/math"]);
+
+        let args = Args::try_parse_from([
+            "jest",
+            "--testPathPatterns",
+            "src/a",
+            "src/b",
+            "--testPathPattern",
+            "src/c",
+        ])
+        .unwrap();
+        let patterns = args.to_run_request().unwrap().patterns;
+        assert_eq!(patterns, vec!["src/c", "src/a", "src/b"]);
     }
 
     #[test]

@@ -204,6 +204,12 @@ mod fallback {
         for pattern in &args.patterns {
             cmd.arg(pattern);
         }
+        for pattern in &args.test_path_pattern {
+            cmd.arg("--testPathPattern").arg(pattern);
+        }
+        for pattern in &args.test_path_patterns {
+            cmd.arg("--testPathPatterns").arg(pattern);
+        }
 
         // Forward flags
         if args.run_in_band {
