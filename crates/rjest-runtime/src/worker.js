@@ -209,6 +209,8 @@ installRequireHook();
 let currentTestFile = null;
 let testResults = [];
 let currentDescribe = [];
+let testTree = { type: 'block', name: '', children: [], hooks: { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] }, only: false, skip: false };
+let currentBlock = testTree;
 let hooks = { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
 
 // Snapshot state
@@ -787,135 +789,153 @@ function runAllTimers() {
 }
 
 // Jest globals
+
+function blockHasOnly(node) {
+  if (node.type === 'test') return node.only;
+  if (node.only) return true;
+  return node.children.some(blockHasOnly);
+}
+
+async function runHook(hook) {
+  return Promise.resolve(hook());
+}
+
+function testNameMatches(fullName) {
+  if (!currentConfig?.test_name_pattern) return true;
+  try {
+    return new RegExp(currentConfig.test_name_pattern).test(fullName);
+  } catch (e) {
+    console.error('Invalid testNamePattern:', e.message);
+    return true;
+  }
+}
+
+async function runCollectedTests() {
+  const onlyMode = blockHasOnly(testTree);
+  await runBlock(testTree, [], [], [], false, onlyMode, false);
+}
+
+async function runBlock(block, path, parentBeforeEach, parentAfterEach, skipAll, onlyMode, insideOnly) {
+  const blockSkip = skipAll || block.skip;
+  const blockRunsAll = insideOnly || block.only;
+  const blockPath = block.name ? [...path, block.name] : path;
+
+  if (!blockSkip) {
+    for (const hook of block.hooks.beforeAll) {
+      try {
+        await runHook(hook);
+      } catch (e) {
+        testResults.push({
+          name: [...blockPath, 'beforeAll hook'].join(' > '),
+          status: 'failed',
+          duration_ms: 0,
+          error: formatError(e),
+        });
+      }
+    }
+  }
+
+  const beforeEach = [...parentBeforeEach, ...block.hooks.beforeEach];
+  const afterEach = [...block.hooks.afterEach, ...parentAfterEach];
+
+  for (const child of block.children) {
+    if (child.type === 'block') {
+      await runBlock(child, blockPath, beforeEach, afterEach, blockSkip, onlyMode, blockRunsAll);
+      continue;
+    }
+    await runTest(child, blockPath, beforeEach, afterEach, blockSkip, onlyMode, blockRunsAll);
+  }
+
+  if (!blockSkip) {
+    for (const hook of block.hooks.afterAll) {
+      try {
+        await runHook(hook);
+      } catch (e) {
+        testResults.push({
+          name: [...blockPath, 'afterAll hook'].join(' > '),
+          status: 'failed',
+          duration_ms: 0,
+          error: formatError(e),
+        });
+      }
+    }
+  }
+}
+
+async function runTest(test, path, beforeEach, afterEach, skipAll, onlyMode, insideOnly) {
+  const fullName = [...path, test.name].join(' > ');
+  const skipped = skipAll || test.skip || (onlyMode && !insideOnly && !test.only);
+  if (skipped || test.todo) {
+    testResults.push({
+      name: fullName,
+      status: test.todo ? 'todo' : 'skipped',
+      duration_ms: 0,
+      error: null,
+    });
+    return;
+  }
+  if (!testNameMatches(fullName)) {
+    testResults.push({
+      name: fullName,
+      status: 'skipped',
+      duration_ms: 0,
+      error: null,
+    });
+    return;
+  }
+
+  snapshotState.currentTestName = fullName;
+  const result = {
+    name: fullName,
+    status: 'passed',
+    duration_ms: 0,
+    error: null,
+  };
+  const startTime = Date.now();
+  try {
+    for (const hook of beforeEach) {
+      await runHook(hook);
+    }
+    const outcome = test.fn();
+    if (outcome && typeof outcome.then === 'function') {
+      let timeoutHandle;
+      try {
+        await Promise.race([
+          outcome,
+          new Promise((_, reject) => {
+            timeoutHandle = realSetTimeout(() => reject(new Error('Test timeout')), test.timeout);
+            if (timeoutHandle.unref) timeoutHandle.unref();
+          }),
+        ]);
+      } finally {
+        realClearTimeout(timeoutHandle);
+      }
+    }
+  } catch (e) {
+    result.status = 'failed';
+    result.error = formatError(e);
+  }
+  try {
+    for (const hook of afterEach) {
+      await runHook(hook);
+    }
+  } catch (e) {
+    if (result.status === 'passed') {
+      result.status = 'failed';
+      result.error = formatError(e);
+    }
+  }
+  result.duration_ms = Date.now() - startTime;
+  testResults.push(result);
+}
+
 const jestGlobals = {
   describe(name, fn) {
-    currentDescribe.push(name);
-    const prevHooks = { ...hooks };
-    hooks = { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
-
-    fn();
-
-    // Run beforeAll hooks before tests
-    for (const hook of hooks.beforeAll) {
-      try {
-        hook();
-      } catch (e) {
-        testResults.push({
-          name: [...currentDescribe, 'beforeAll hook'].join(' > '),
-          status: 'failed',
-          duration_ms: 0,
-          error: formatError(e),
-        });
-      }
-    }
-
-    // Run afterAll hooks
-    for (const hook of hooks.afterAll) {
-      try {
-        hook();
-      } catch (e) {
-        testResults.push({
-          name: [...currentDescribe, 'afterAll hook'].join(' > '),
-          status: 'failed',
-          duration_ms: 0,
-          error: formatError(e),
-        });
-      }
-    }
-
-    hooks = prevHooks;
-    currentDescribe.pop();
+    registerBlock(name, fn, false, false);
   },
 
   test(name, fn, timeout = 5000) {
-    const fullName = [...currentDescribe, name].join(' > ');
-    const startTime = Date.now();
-
-    // Check if test matches the name pattern filter
-    if (currentConfig?.test_name_pattern) {
-      try {
-        const pattern = new RegExp(currentConfig.test_name_pattern);
-        if (!pattern.test(fullName)) {
-          // Test doesn't match pattern, skip it
-          testResults.push({
-            name: fullName,
-            status: 'skipped',
-            duration_ms: 0,
-            error: null,
-          });
-          return;
-        }
-      } catch (e) {
-        // Invalid regex pattern, run all tests
-        console.error('Invalid testNamePattern:', e.message);
-      }
-    }
-
-    // Set current test name for snapshot tracking
-    snapshotState.currentTestName = fullName;
-
-    const result = {
-      name: fullName,
-      status: 'passed',
-      duration_ms: 0,
-      error: null,
-    };
-
-    try {
-      // Run beforeEach hooks
-      for (const hook of hooks.beforeEach) {
-        hook();
-      }
-
-      const maybePromise = fn();
-
-      if (maybePromise && typeof maybePromise.then === 'function') {
-        // Async test - we need to handle this properly
-        // For now, we'll use a synchronous approach with a nested event loop
-        // This is a limitation - proper async handling requires more work
-        let resolved = false;
-        let error = null;
-
-        maybePromise
-          .then(() => { resolved = true; })
-          .catch((e) => { resolved = true; error = e; });
-
-        // Simple spin-wait with a timeout (not ideal but works for basic cases)
-        const deadline = Date.now() + timeout;
-        const checkInterval = 10;
-
-        const waitForPromise = () => {
-          return new Promise((resolve) => {
-            const check = () => {
-              if (resolved || Date.now() > deadline) {
-                resolve();
-              } else {
-                realSetTimeout(check, checkInterval);
-              }
-            };
-            check();
-          });
-        };
-
-        // We can't properly await here in sync context, so mark as pending
-        // and the main loop will handle async tests specially
-        result._promise = maybePromise;
-        result._timeout = timeout;
-      }
-
-      result.duration_ms = Date.now() - startTime;
-
-      // Run afterEach hooks
-      for (const hook of hooks.afterEach) {
-        hook();
-      }
-    } catch (e) {
-      result.status = 'failed';
-      result.error = formatError(e);
-      result.duration_ms = Date.now() - startTime;
-    }
-
-    testResults.push(result);
+    registerTest(name, fn, { timeout });
   },
 
   it(...args) {
@@ -923,19 +943,19 @@ const jestGlobals = {
   },
 
   beforeAll(fn) {
-    hooks.beforeAll.push(fn);
+    currentBlock.hooks.beforeAll.push(fn);
   },
 
   afterAll(fn) {
-    hooks.afterAll.push(fn);
+    currentBlock.hooks.afterAll.push(fn);
   },
 
   beforeEach(fn) {
-    hooks.beforeEach.push(fn);
+    currentBlock.hooks.beforeEach.push(fn);
   },
 
   afterEach(fn) {
-    hooks.afterEach.push(fn);
+    currentBlock.hooks.afterEach.push(fn);
   },
 
   expect,
@@ -1115,24 +1135,53 @@ const jestGlobals = {
   },
 };
 
+// Register a describe block without running it yet
+function registerBlock(name, fn, only, skip) {
+  const block = {
+    type: 'block',
+    name,
+    children: [],
+    hooks: { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] },
+    only,
+    skip,
+  };
+  currentBlock.children.push(block);
+  const prevBlock = currentBlock;
+  currentBlock = block;
+  currentDescribe.push(name);
+  try {
+    fn();
+  } finally {
+    currentDescribe.pop();
+    currentBlock = prevBlock;
+  }
+  return block;
+}
+
+// Register a test without running it yet
+function registerTest(name, fn, opts = {}) {
+  currentBlock.children.push({
+    type: 'test',
+    name,
+    fn,
+    timeout: opts.timeout || 5000,
+    only: Boolean(opts.only),
+    skip: Boolean(opts.skip),
+    todo: Boolean(opts.todo),
+  });
+}
+
 // Add test.skip, test.only, etc.
 jestGlobals.test.skip = function (name, fn) {
-  testResults.push({
-    name: [...currentDescribe, name].join(' > '),
-    status: 'skipped',
-    duration_ms: 0,
-    error: null,
-  });
+  registerTest(name, fn, { skip: true });
 };
 
-jestGlobals.test.only = jestGlobals.test;
+jestGlobals.test.only = function (name, fn, timeout = 5000) {
+  registerTest(name, fn, { timeout, only: true });
+};
+
 jestGlobals.test.todo = function (name) {
-  testResults.push({
-    name: [...currentDescribe, name].join(' > '),
-    status: 'todo',
-    duration_ms: 0,
-    error: null,
-  });
+  registerTest(name, null, { todo: true });
 };
 
 jestGlobals.test.each = function(cases) {
@@ -1150,11 +1199,11 @@ jestGlobals.it.todo = jestGlobals.test.todo;
 jestGlobals.it.each = jestGlobals.test.each;
 
 jestGlobals.describe.skip = function (name, fn) {
-  // Skip all tests in describe by not running fn
-  currentDescribe.push(name);
-  currentDescribe.pop();
+  registerBlock(name, fn, false, true);
 };
-jestGlobals.describe.only = jestGlobals.describe;
+jestGlobals.describe.only = function (name, fn) {
+  registerBlock(name, fn, true, false);
+};
 jestGlobals.describe.each = function(cases) {
   return function(name, fn) {
     for (const args of cases) {
@@ -1222,6 +1271,8 @@ async function runTestFile(request) {
   testResults = [];
   currentDescribe = [];
   hooks = { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
+  testTree = { type: 'block', name: '', children: [], hooks: { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] }, only: false, skip: false };
+  currentBlock = testTree;
 
   // Initialize snapshot state
   const updateSnapshot = config?.update_snapshots || false;
@@ -1279,27 +1330,8 @@ async function runTestFile(request) {
     const script = new vm.Script(code, { filename: testPath });
     script.runInContext(vmContext);
 
-    // Handle async tests
-    for (const result of testResults) {
-      if (result._promise) {
-        try {
-          await Promise.race([
-            result._promise,
-            new Promise((_, reject) =>
-              realSetTimeout(() => reject(new Error('Test timeout')), result._timeout)
-            ),
-          ]);
-        } catch (e) {
-          result.status = 'failed';
-          result.error = formatError(e);
-        }
-        delete result._promise;
-        delete result._timeout;
-      }
-    }
-
-    // Wait a tick for any pending operations
-    await new Promise((resolve) => setImmediate(resolve));
+    // Run the collected tests in Jest order
+    await runCollectedTests();
 
   } catch (e) {
     // File-level error
