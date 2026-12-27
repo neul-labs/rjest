@@ -56,6 +56,7 @@
 | `--onlyChanged`, `-o` | 3 | **Done** | Run tests affected by Git changes |
 | `--findRelatedTests` | 3 | **Done** | Follow local imports and literal requires transitively |
 | `--coverage` | 4 | Planned | Collect coverage |
+| `--shard=<i>/<n>` | 4 | **Done** | Run one deterministic slice of the test files |
 | `-u`, `--updateSnapshot` | 4 | **Done** | Update snapshots |
 | `--env` | 4 | Planned | Test environment |
 | `--reporters` | 4 | Planned | Custom reporters |

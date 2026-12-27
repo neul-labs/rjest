@@ -356,6 +356,24 @@ Daemon-side errors map to the [`ErrorCode`][proto] variants:
 
 ## Examples
 
+### Sharding across CI jobs
+
+`--shard=<index>/<count>` (1-based) sorts the discovered test files and keeps
+one deterministic slice, so parallel CI jobs cover the suite without overlap:
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: npx rjest --shard=${{ matrix.shard }}/3 --json > test-results-${{ matrix.shard }}.json
+```
+
 ### CI / CD pipeline
 
 ```bash

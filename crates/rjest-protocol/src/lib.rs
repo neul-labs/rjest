@@ -89,6 +89,29 @@ pub enum Response {
     Error(ErrorResponse),
 }
 
+/// Which slice of the test files a run should execute (1-based index)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shard {
+    pub index: u32,
+    pub count: u32,
+}
+
+/// Keep one deterministic slice of the test files: sorted by path, position mod count.
+pub fn apply_shard(files: &mut Vec<std::path::PathBuf>, shard: Shard) {
+    if shard.count <= 1 {
+        return;
+    }
+    files.sort();
+    let want = shard.index.saturating_sub(1) as usize;
+    let count = shard.count as usize;
+    let mut position = 0usize;
+    files.retain(|_| {
+        let keep = position % count == want;
+        position += 1;
+        keep
+    });
+}
+
 /// Request to run tests
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRequest {
@@ -135,6 +158,9 @@ pub struct RunFlags {
     /// Treat a run that matches no test files as a success
     #[serde(default)]
     pub pass_with_no_tests: bool,
+    /// Execute only one shard of the test files
+    #[serde(default)]
+    pub shard: Option<Shard>,
 }
 
 /// Request to start watch mode
@@ -438,6 +464,23 @@ mod tests {
         assert_eq!(parse("true"), Some(1));
         assert_eq!(parse("2"), Some(2));
         assert_eq!(parse("null"), None);
+    }
+
+    #[test]
+    fn shards_partition_the_test_files_without_overlap() {
+        let all: Vec<std::path::PathBuf> = (0..10)
+            .map(|i| std::path::PathBuf::from(format!("src/t{}.test.ts", i)))
+            .collect();
+        let mut union = std::collections::BTreeSet::new();
+        for index in 1..=3u32 {
+            let mut part = all.clone();
+            apply_shard(&mut part, Shard { index, count: 3 });
+            assert_eq!(part.len(), if index == 1 { 4 } else { 3 });
+            for file in part {
+                assert!(union.insert(file), "a file appeared in two shards");
+            }
+        }
+        assert_eq!(union.len(), all.len());
     }
 
     #[test]

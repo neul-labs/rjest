@@ -1092,7 +1092,7 @@ async fn execute_single_project_tests(
     // Discover test files
     let discovery = TestDiscovery::new((*config).clone());
     let transformer = Transformer::new(&state.cache_dir)?;
-    let test_files = if !request.flags.find_related_tests.is_empty() {
+    let mut test_files = if !request.flags.find_related_tests.is_empty() {
         let related: Vec<PathBuf> = request
             .flags
             .find_related_tests
@@ -1106,6 +1106,10 @@ async fn execute_single_project_tests(
     } else {
         discovery.find_tests_matching(&request.patterns)?
     };
+
+    if let Some(shard) = request.flags.shard {
+        rjest_protocol::apply_shard(&mut test_files, shard);
+    }
 
     if test_files.is_empty() {
         return Ok(RunResponse {

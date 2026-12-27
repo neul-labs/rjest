@@ -1,6 +1,24 @@
 use anyhow::Result;
 use clap::Parser;
-use rjest_protocol::{RunFlags, RunRequest};
+use rjest_protocol::{RunFlags, RunRequest, Shard};
+
+fn parse_shard(value: &str) -> std::result::Result<Shard, String> {
+    let (index, count) = value
+        .split_once('/')
+        .ok_or_else(|| format!("invalid shard {value:?}, expected <index>/<count>"))?;
+    let index: u32 = index
+        .parse()
+        .map_err(|_| format!("invalid shard index in {value:?}"))?;
+    let count: u32 = count
+        .parse()
+        .map_err(|_| format!("invalid shard count in {value:?}"))?;
+    if count == 0 || index == 0 || index > count {
+        return Err(format!(
+            "shard index must be between 1 and the shard count, got {value:?}"
+        ));
+    }
+    Ok(Shard { index, count })
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -83,6 +101,10 @@ pub struct Args {
     #[arg(long = "passWithNoTests")]
     pub pass_with_no_tests: bool,
 
+    /// Run only this shard of the test files, e.g. --shard=1/3
+    #[arg(long, value_parser = parse_shard)]
+    pub shard: Option<Shard>,
+
     /// Force fallback to upstream Jest
     #[arg(long = "fallback-to-jest")]
     pub fallback_to_jest: bool,
@@ -133,6 +155,7 @@ impl Args {
             test_name_pattern: self.test_name_pattern.clone(),
             verbose: self.verbose,
             pass_with_no_tests: self.pass_with_no_tests,
+            shard: self.shard,
         }
     }
 }
@@ -324,6 +347,15 @@ mod tests {
     #[test]
     fn verbose() {
         assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn shard() {
+        let shard = flags(&["--shard=2/3"]).shard.unwrap();
+        assert_eq!((shard.index, shard.count), (2, 3));
+        assert!(Args::try_parse_from(["jest", "--shard=0/3"]).is_err());
+        assert!(Args::try_parse_from(["jest", "--shard=4/3"]).is_err());
+        assert!(Args::try_parse_from(["jest", "--shard=abc"]).is_err());
     }
 
     #[test]
