@@ -391,298 +391,284 @@ try {
 }
 
 function createSimpleExpect() {
+  const serialize = (value) => {
+    try {
+      return JSON.stringify(value);
+    } catch (e) {
+      return String(value);
+    }
+  };
+
+  // Each matcher is defined once: (actual, ...args) => { pass, message }.
+  // The positive, .not, .resolves and .rejects forms are generated from this table.
+  const matchers = {
+    toBe(actual, expected) {
+      return {
+        pass: actual === expected,
+        message: `Expected ${serialize(expected)} but got ${serialize(actual)}`,
+      };
+    },
+    toEqual(actual, expected) {
+      return {
+        pass: serialize(actual) === serialize(expected),
+        message: `Expected ${serialize(expected)} but got ${serialize(actual)}`,
+      };
+    },
+    toBeTruthy(actual) {
+      return {
+        pass: Boolean(actual),
+        message: `Expected truthy but got ${serialize(actual)}`,
+      };
+    },
+    toBeFalsy(actual) {
+      return {
+        pass: !actual,
+        message: `Expected falsy but got ${serialize(actual)}`,
+      };
+    },
+    toBeNull(actual) {
+      return {
+        pass: actual === null,
+        message: `Expected null but got ${serialize(actual)}`,
+      };
+    },
+    toBeUndefined(actual) {
+      return {
+        pass: actual === undefined,
+        message: `Expected undefined but got ${serialize(actual)}`,
+      };
+    },
+    toBeDefined(actual) {
+      return {
+        pass: actual !== undefined,
+        message: 'Expected defined but got undefined',
+      };
+    },
+    toContain(actual, item) {
+      const pass = Array.isArray(actual)
+        ? actual.includes(item)
+        : typeof actual === 'string'
+          ? actual.includes(item)
+          : false;
+      return {
+        pass,
+        message: `Expected ${Array.isArray(actual) ? 'array' : typeof actual} to contain ${serialize(item)}`,
+      };
+    },
+    toThrow(actual, expected) {
+      if (typeof actual !== 'function') {
+        return { pass: false, message: 'Expected function to throw' };
+      }
+      let threw = false;
+      let error;
+      try {
+        actual();
+      } catch (e) {
+        threw = true;
+        error = e;
+      }
+      if (!threw) {
+        return { pass: false, message: 'Expected function to throw' };
+      }
+      if (expected !== undefined) {
+        const message = typeof error?.message === 'string' ? error.message : String(error);
+        if (typeof expected === 'string' && !message.includes(expected)) {
+          return {
+            pass: false,
+            message: `Expected error message to contain "${expected}" but got "${message}"`,
+          };
+        }
+        if (types.isRegExp(expected) && !expected.test(message)) {
+          return {
+            pass: false,
+            message: `Expected error message to match ${expected} but got "${message}"`,
+          };
+        }
+      }
+      return { pass: true, message: 'Expected function not to throw' };
+    },
+    toHaveLength(actual, length) {
+      return {
+        pass: actual != null && actual.length === length,
+        message: `Expected length ${length} but got ${actual?.length}`,
+      };
+    },
+    toBeGreaterThan(actual, n) {
+      return {
+        pass: actual > n,
+        message: `Expected ${actual} to be greater than ${n}`,
+      };
+    },
+    toBeLessThan(actual, n) {
+      return {
+        pass: actual < n,
+        message: `Expected ${actual} to be less than ${n}`,
+      };
+    },
+    toBeGreaterThanOrEqual(actual, n) {
+      return {
+        pass: actual >= n,
+        message: `Expected ${actual} to be greater than or equal to ${n}`,
+      };
+    },
+    toBeLessThanOrEqual(actual, n) {
+      return {
+        pass: actual <= n,
+        message: `Expected ${actual} to be less than or equal to ${n}`,
+      };
+    },
+    toMatch(actual, pattern) {
+      const regex = typeof pattern === 'string' ? new RegExp(pattern) : pattern;
+      return {
+        pass: typeof actual === 'string' && regex.test(actual),
+        message: `Expected "${actual}" to match ${pattern}`,
+      };
+    },
+    toHaveProperty(actual, path, value) {
+      const parts = String(path).split('.');
+      let current = actual;
+      for (const part of parts) {
+        if (current === undefined || current === null || !(part in current)) {
+          return {
+            pass: false,
+            message: `Expected object to have property "${path}"`,
+          };
+        }
+        current = current[part];
+      }
+      if (value !== undefined && current !== value) {
+        return {
+          pass: false,
+          message: `Expected property "${path}" to be ${serialize(value)} but got ${serialize(current)}`,
+        };
+      }
+      return { pass: true, message: `Expected object not to have property "${path}"` };
+    },
+    toBeInstanceOf(actual, constructor) {
+      return {
+        pass: actual instanceof constructor,
+        message: `Expected value to be instance of ${constructor?.name}`,
+      };
+    },
+    toBeNaN(actual) {
+      return {
+        pass: Number.isNaN(actual),
+        message: `Expected NaN but got ${serialize(actual)}`,
+      };
+    },
+    toBeCloseTo(actual, expected, precision = 2) {
+      const delta = Math.abs(expected - actual);
+      const maxDelta = Math.pow(10, -precision) / 2;
+      return {
+        pass: delta < maxDelta,
+        message: `Expected ${actual} to be close to ${expected} (precision: ${precision})`,
+      };
+    },
+    toContainEqual(actual, expected) {
+      if (!Array.isArray(actual)) {
+        return { pass: false, message: 'toContainEqual expects an array' };
+      }
+      const found = actual.some(item => serialize(item) === serialize(expected));
+      return {
+        pass: found,
+        message: `Expected array to contain equal to ${serialize(expected)}`,
+      };
+    },
+    toHaveBeenCalled(actual) {
+      return {
+        pass: Boolean(actual?.mock && actual.mock.calls.length > 0),
+        message: 'Expected mock function to have been called',
+      };
+    },
+    toHaveBeenCalledTimes(actual, n) {
+      const count = actual?.mock?.calls?.length ?? 0;
+      return {
+        pass: Boolean(actual?.mock) && count === n,
+        message: `Expected mock to be called ${n} times but was called ${count} times`,
+      };
+    },
+    toHaveBeenCalledWith(actual, ...args) {
+      if (!actual?.mock) {
+        return { pass: false, message: 'Expected a mock function' };
+      }
+      const found = actual.mock.calls.some(call => serialize(call) === serialize(args));
+      return {
+        pass: found,
+        message: `Expected mock to have been called with ${serialize(args)}`,
+      };
+    },
+    toMatchSnapshot(actual, hint) {
+      const result = matchSnapshot(actual, hint);
+      return { pass: result.pass, message: result.message, result };
+    },
+    toMatchInlineSnapshot(actual, inlineSnapshot) {
+      const serialized = serializeSnapshot(actual).trim();
+      const normalizedExpected = (inlineSnapshot || '').trim();
+      if (inlineSnapshot === undefined) {
+        return { pass: true, message: 'Expected inline snapshot to differ' };
+      }
+      return {
+        pass: serialized === normalizedExpected,
+        message: `Inline snapshot mismatch:\n\nExpected:\n${normalizedExpected}\n\nReceived:\n${serialized}`,
+      };
+    },
+  };
+
+  function applyMatcher(name, actual, args) {
+    const outcome = matchers[name](actual, ...args);
+    if (!outcome.pass) {
+      const error = new Error(outcome.message);
+      if (outcome.result?.expected !== undefined) {
+        error.matcherResult = {
+          message: `Snapshot mismatch:\n\nExpected:\n${outcome.result.expected}\n\nReceived:\n${outcome.result.received}`,
+        };
+      }
+      throw error;
+    }
+  }
+
   return function expect(actual) {
-    return {
-      toBe(expected) {
-        if (actual !== expected) {
-          throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
+    const positive = {};
+    const negative = {};
+    for (const name of Object.keys(matchers)) {
+      positive[name] = (...args) => applyMatcher(name, actual, args);
+      negative[name] = (...args) => {
+        const outcome = matchers[name](actual, ...args);
+        if (outcome.pass) {
+          throw new Error(outcome.message);
         }
-      },
-      toEqual(expected) {
-        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-          throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
-        }
-      },
-      toBeTruthy() {
-        if (!actual) {
-          throw new Error(`Expected truthy but got ${JSON.stringify(actual)}`);
-        }
-      },
-      toBeFalsy() {
-        if (actual) {
-          throw new Error(`Expected falsy but got ${JSON.stringify(actual)}`);
-        }
-      },
-      toBeNull() {
-        if (actual !== null) {
-          throw new Error(`Expected null but got ${JSON.stringify(actual)}`);
-        }
-      },
-      toBeUndefined() {
-        if (actual !== undefined) {
-          throw new Error(`Expected undefined but got ${JSON.stringify(actual)}`);
-        }
-      },
-      toBeDefined() {
-        if (actual === undefined) {
-          throw new Error(`Expected defined but got undefined`);
-        }
-      },
-      toContain(item) {
-        if (Array.isArray(actual)) {
-          if (!actual.includes(item)) {
-            throw new Error(`Expected array to contain ${JSON.stringify(item)}`);
-          }
-        } else if (typeof actual === 'string') {
-          if (!actual.includes(item)) {
-            throw new Error(`Expected string to contain ${JSON.stringify(item)}`);
-          }
-        }
-      },
-      toThrow(expected) {
-        let threw = false;
+      };
+    }
+
+    const resolves = {};
+    const rejects = {};
+    for (const name of Object.keys(matchers)) {
+      resolves[name] = async (...args) => {
+        const resolved = await actual;
+        applyMatcher(name, resolved, args);
+      };
+      rejects[name] = async (...args) => {
+        let rejected = false;
         let error;
         try {
-          actual();
+          await actual;
         } catch (e) {
-          threw = true;
+          rejected = true;
           error = e;
         }
-        if (!threw) {
-          throw new Error('Expected function to throw');
+        if (!rejected) {
+          throw new Error('Expected promise to reject');
         }
-        if (expected !== undefined) {
-          if (typeof expected === 'string' && !error.message.includes(expected)) {
-            throw new Error(`Expected error message to contain "${expected}" but got "${error.message}"`);
-          }
-          if (types.isRegExp(expected)) {
-            const message = typeof error?.message === 'string' ? error.message : String(error);
-            if (!expected.test(message)) {
-              throw new Error(`Expected error message to match ${expected} but got "${message}"`);
-            }
-          }
-        }
-      },
-      toHaveLength(length) {
-        if (actual.length !== length) {
-          throw new Error(`Expected length ${length} but got ${actual.length}`);
-        }
-      },
-      toBeGreaterThan(n) {
-        if (!(actual > n)) {
-          throw new Error(`Expected ${actual} to be greater than ${n}`);
-        }
-      },
-      toBeLessThan(n) {
-        if (!(actual < n)) {
-          throw new Error(`Expected ${actual} to be less than ${n}`);
-        }
-      },
-      toBeGreaterThanOrEqual(n) {
-        if (!(actual >= n)) {
-          throw new Error(`Expected ${actual} to be greater than or equal to ${n}`);
-        }
-      },
-      toBeLessThanOrEqual(n) {
-        if (!(actual <= n)) {
-          throw new Error(`Expected ${actual} to be less than or equal to ${n}`);
-        }
-      },
-      toMatch(pattern) {
-        const regex = typeof pattern === 'string' ? new RegExp(pattern) : pattern;
-        if (!regex.test(actual)) {
-          throw new Error(`Expected "${actual}" to match ${pattern}`);
-        }
-      },
-      toHaveProperty(path, value) {
-        const parts = path.split('.');
-        let current = actual;
-        for (const part of parts) {
-          if (current === undefined || current === null || !(part in current)) {
-            throw new Error(`Expected object to have property "${path}"`);
-          }
-          current = current[part];
-        }
-        if (value !== undefined && current !== value) {
-          throw new Error(`Expected property "${path}" to be ${JSON.stringify(value)} but got ${JSON.stringify(current)}`);
-        }
-      },
-      toBeInstanceOf(constructor) {
-        if (!(actual instanceof constructor)) {
-          throw new Error(`Expected value to be instance of ${constructor.name}`);
-        }
-      },
-      toBeNaN() {
-        if (!Number.isNaN(actual)) {
-          throw new Error(`Expected NaN but got ${JSON.stringify(actual)}`);
-        }
-      },
-      toBeCloseTo(expected, precision = 2) {
-        const pow = Math.pow(10, precision + 1);
-        const delta = Math.abs(expected - actual);
-        const maxDelta = Math.pow(10, -precision) / 2;
-        if (delta >= maxDelta) {
-          throw new Error(`Expected ${actual} to be close to ${expected} (precision: ${precision})`);
-        }
-      },
-      toContainEqual(expected) {
-        if (!Array.isArray(actual)) {
-          throw new Error('toContainEqual expects an array');
-        }
-        const found = actual.some(item => JSON.stringify(item) === JSON.stringify(expected));
-        if (!found) {
-          throw new Error(`Expected array to contain equal to ${JSON.stringify(expected)}`);
-        }
-      },
-      toHaveBeenCalled() {
-        if (!actual.mock || actual.mock.calls.length === 0) {
-          throw new Error('Expected mock function to have been called');
-        }
-      },
-      toHaveBeenCalledTimes(n) {
-        if (!actual.mock || actual.mock.calls.length !== n) {
-          throw new Error(`Expected mock to be called ${n} times but was called ${actual.mock?.calls.length || 0} times`);
-        }
-      },
-      toHaveBeenCalledWith(...args) {
-        if (!actual.mock) {
-          throw new Error('Expected a mock function');
-        }
-        const found = actual.mock.calls.some(call =>
-          JSON.stringify(call) === JSON.stringify(args)
-        );
-        if (!found) {
-          throw new Error(`Expected mock to have been called with ${JSON.stringify(args)}`);
-        }
-      },
-      toMatchSnapshot(hint) {
-        const result = matchSnapshot(actual, hint);
-        if (!result.pass) {
-          const error = new Error(result.message);
-          if (result.expected !== undefined) {
-            error.matcherResult = {
-              message: `Snapshot mismatch:\n\nExpected:\n${result.expected}\n\nReceived:\n${result.received}`,
-            };
-          }
-          throw error;
-        }
-      },
-      toMatchInlineSnapshot(inlineSnapshot) {
-        const serialized = serializeSnapshot(actual);
-        // Normalize whitespace for comparison
-        const normalizedActual = serialized.trim();
-        const normalizedExpected = (inlineSnapshot || '').trim();
+        const target = name === 'toThrow' ? () => { throw error; } : error;
+        applyMatcher(name, target, args);
+      };
+    }
 
-        if (inlineSnapshot === undefined) {
-          // No inline snapshot provided - this would need source code rewriting
-          // For now, just pass (Jest would update the source file)
-          return;
-        }
-
-        if (normalizedActual !== normalizedExpected) {
-          throw new Error(
-            `Inline snapshot mismatch:\n\nExpected:\n${normalizedExpected}\n\nReceived:\n${normalizedActual}`
-          );
-        }
-      },
-      not: {
-        toBe(expected) {
-          if (actual === expected) {
-            throw new Error(`Expected not ${JSON.stringify(expected)}`);
-          }
-        },
-        toEqual(expected) {
-          if (JSON.stringify(actual) === JSON.stringify(expected)) {
-            throw new Error(`Expected not equal to ${JSON.stringify(expected)}`);
-          }
-        },
-        toBeNull() {
-          if (actual === null) {
-            throw new Error('Expected not null');
-          }
-        },
-        toBeUndefined() {
-          if (actual === undefined) {
-            throw new Error('Expected not undefined');
-          }
-        },
-        toBeTruthy() {
-          if (actual) {
-            throw new Error(`Expected not truthy but got ${JSON.stringify(actual)}`);
-          }
-        },
-        toBeFalsy() {
-          if (!actual) {
-            throw new Error('Expected not falsy');
-          }
-        },
-        toContain(item) {
-          if (Array.isArray(actual) && actual.includes(item)) {
-            throw new Error(`Expected not to contain ${JSON.stringify(item)}`);
-          }
-          if (typeof actual === 'string' && actual.includes(item)) {
-            throw new Error(`Expected not to contain "${item}"`);
-          }
-        },
-        toThrow() {
-          let threw = false;
-          try {
-            actual();
-          } catch (e) {
-            threw = true;
-          }
-          if (threw) {
-            throw new Error('Expected function not to throw');
-          }
-        },
-        toHaveBeenCalled() {
-          if (actual.mock && actual.mock.calls.length > 0) {
-            throw new Error('Expected mock function not to have been called');
-          }
-        },
-        toBeNaN() {
-          if (Number.isNaN(actual)) {
-            throw new Error('Expected not NaN');
-          }
-        },
-        toContainEqual(expected) {
-          if (Array.isArray(actual)) {
-            const found = actual.some(item => JSON.stringify(item) === JSON.stringify(expected));
-            if (found) {
-              throw new Error(`Expected array not to contain equal to ${JSON.stringify(expected)}`);
-            }
-          }
-        },
-      },
-      resolves: {
-        async toBe(expected) {
-          const resolved = await actual;
-          if (resolved !== expected) {
-            throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(resolved)}`);
-          }
-        },
-        async toEqual(expected) {
-          const resolved = await actual;
-          if (JSON.stringify(resolved) !== JSON.stringify(expected)) {
-            throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(resolved)}`);
-          }
-        },
-      },
-      rejects: {
-        async toThrow(expected) {
-          try {
-            await actual;
-            throw new Error('Expected promise to reject');
-          } catch (e) {
-            if (e.message === 'Expected promise to reject') throw e;
-            if (expected !== undefined) {
-              if (typeof expected === 'string' && !e.message.includes(expected)) {
-                throw new Error(`Expected rejection to contain "${expected}"`);
-              }
-            }
-          }
-        },
-      },
+    return {
+      ...positive,
+      not: negative,
+      resolves,
+      rejects,
     };
   };
 }
