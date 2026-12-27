@@ -58,6 +58,7 @@ nav:
     - Mock Functions: guides/mocks.md
     - Async Testing: guides/async.md
     - Snapshot Testing: guides/snapshots.md
+    - CI: guides/ci.md
   - Reference:
     - CLI: reference/cli.md
     - Configuration: reference/configuration.md

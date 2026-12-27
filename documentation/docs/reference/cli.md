@@ -358,6 +358,9 @@ Daemon-side errors map to the [`ErrorCode`][proto] variants:
 
 ### CI / CD pipeline
 
+See the [CI guide](../guides/ci.md) for GitHub Actions and GitLab CI setup,
+caching, and worker limits.
+
 ```bash
 # Structured output for downstream tooling
 rjest --json > test-results.json
