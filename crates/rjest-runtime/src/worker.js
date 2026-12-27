@@ -786,6 +786,22 @@ function runAllTimers() {
   }
 }
 
+
+function advanceTimersToNextTimer(steps = 1) {
+  for (let i = 0; i < steps && timers.length > 0; i++) {
+    timers.sort((a, b) => a.time - b.time);
+    const next = timers.shift();
+    fakeTime = next.time;
+    next.fn(...(next.args || []));
+    if (next.type === 'interval') {
+      timers.push({
+        ...next,
+        time: fakeTime + next.delay,
+      });
+    }
+  }
+}
+
 // Jest globals
 const jestGlobals = {
   describe(name, fn) {
@@ -1069,6 +1085,19 @@ const jestGlobals = {
       return jestGlobals.jest;
     },
 
+    advanceTimersToNextTimer(steps = 1) {
+      advanceTimersToNextTimer(steps);
+      return jestGlobals.jest;
+    },
+
+    getTimerCount() {
+      return timers.length;
+    },
+
+    now() {
+      return fakeTimersEnabled ? fakeTime : realDate.now();
+    },
+
     runOnlyPendingTimers() {
       const pending = [...timers];
       timers = [];
@@ -1253,10 +1282,6 @@ async function runTestFile(request) {
     const context = {
       ...jestGlobals,
       console,
-      setTimeout: global.setTimeout,
-      setInterval: global.setInterval,
-      clearTimeout: global.clearTimeout,
-      clearInterval: global.clearInterval,
       setImmediate,
       clearImmediate,
       Buffer,
@@ -1268,6 +1293,17 @@ async function runTestFile(request) {
       module: { exports: {} },
       exports: {},
     };
+
+    // Timers and Date are resolved at call time so jest.useFakeTimers()
+    // installed after this context is created still applies inside the test.
+    for (const name of ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date']) {
+      Object.defineProperty(context, name, {
+        configurable: true,
+        enumerable: true,
+        get() { return global[name]; },
+        set(value) { global[name] = value; },
+      });
+    }
 
     // Create VM context
     const vmContext = vm.createContext(context);
