@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The docs site now marks options and APIs that rjest does not implement yet.
 - Colour output now follows TTY detection, `NO_COLOR` and `--colors`/`--no-colors`.
+- `--maxWorkers` now accepts percentages such as `50%`.
 - Changed and related test selection follows local imports ([#29](https://github.com/neul-labs/rjest/pull/29)).
 - Daemon runs warn that `--coverage` is not supported instead of ignoring it silently ([#37](https://github.com/neul-labs/rjest/pull/37)).
 

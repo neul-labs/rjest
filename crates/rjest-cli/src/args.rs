@@ -2,6 +2,28 @@ use anyhow::Result;
 use clap::Parser;
 use rjest_protocol::{RunFlags, RunRequest};
 
+fn parse_max_workers(value: &str) -> std::result::Result<u32, String> {
+    if let Some(percent) = value.strip_suffix('%') {
+        let pct: f64 = percent
+            .parse()
+            .map_err(|_| format!("invalid maxWorkers percentage: {value}"))?;
+        if !(pct > 0.0) {
+            return Err(format!("maxWorkers percentage must be greater than 0: {value}"));
+        }
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1) as f64;
+        return Ok(((cpus * pct / 100.0).ceil() as u32).max(1));
+    }
+    let workers: u32 = value
+        .parse()
+        .map_err(|_| format!("invalid maxWorkers value: {value}"))?;
+    if workers == 0 {
+        return Err("maxWorkers must be at least 1".to_string());
+    }
+    Ok(workers)
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "jest",
@@ -51,8 +73,8 @@ pub struct Args {
     #[arg(long)]
     pub verbose: bool,
 
-    /// Specifies the maximum number of workers
-    #[arg(short = 'w', long = "maxWorkers")]
+    /// Specifies the maximum number of workers (a number or a percentage)
+    #[arg(short = 'w', long = "maxWorkers", value_parser = parse_max_workers)]
     pub max_workers: Option<u32>,
 
     /// Path to Jest configuration file
@@ -332,6 +354,24 @@ mod tests {
     #[test]
     fn verbose() {
         assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn max_workers_percentages() {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1) as f64;
+        assert_eq!(
+            parse_max_workers("50%").unwrap(),
+            ((cpus * 50.0 / 100.0).ceil() as u32).max(1)
+        );
+        assert_eq!(parse_max_workers("100%").unwrap(), cpus.max(1.0) as u32);
+        assert_eq!(
+            flags(&["--maxWorkers=50%"]).max_workers,
+            Some(((cpus * 50.0 / 100.0).ceil() as u32).max(1))
+        );
+        assert!(parse_max_workers("abc").is_err());
+        assert!(parse_max_workers("0").is_err());
     }
 
     #[test]
