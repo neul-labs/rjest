@@ -307,7 +307,7 @@ function matchSnapshot(actual, hint) {
 
   if (existing === undefined) {
     // New snapshot
-    if (snapshotState.updateSnapshot || process.env.CI !== 'true') {
+    if (snapshotState.updateSnapshot || (!currentConfig?.ci && process.env.CI !== 'true')) {
       snapshotState.snapshots[key] = serialized;
       snapshotState.dirty = true;
       snapshotState.added++;

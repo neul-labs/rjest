@@ -83,6 +83,10 @@ pub struct Args {
     #[arg(long = "passWithNoTests")]
     pub pass_with_no_tests: bool,
 
+    /// CI mode: fail on new snapshots instead of writing them
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = clap::builder::BoolishValueParser::new())]
+    pub ci: bool,
+
     /// Force fallback to upstream Jest
     #[arg(long = "fallback-to-jest")]
     pub fallback_to_jest: bool,
@@ -141,6 +145,7 @@ impl Args {
             test_name_pattern: self.test_name_pattern.clone(),
             verbose: self.verbose,
             pass_with_no_tests: self.pass_with_no_tests,
+            ci: self.ci,
         }
     }
 }
@@ -239,6 +244,7 @@ mod tests {
         assert!(!f.coverage);
         assert_eq!(f.test_name_pattern, None);
         assert!(!f.verbose);
+        assert!(!f.ci);
     }
 
     #[test]
@@ -332,6 +338,13 @@ mod tests {
     #[test]
     fn verbose() {
         assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn ci() {
+        assert!(flags(&["--ci"]).ci);
+        assert!(flags(&["--ci=true"]).ci);
+        assert!(!flags(&["--ci=false"]).ci);
     }
 
     #[test]

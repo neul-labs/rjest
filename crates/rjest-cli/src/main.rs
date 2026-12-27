@@ -246,6 +246,9 @@ mod fallback {
         if args.pass_with_no_tests {
             cmd.arg("--passWithNoTests");
         }
+        if args.ci {
+            cmd.arg("--ci");
+        }
         if let Some(ref max_workers) = args.max_workers {
             cmd.arg(format!("--maxWorkers={}", max_workers));
         }

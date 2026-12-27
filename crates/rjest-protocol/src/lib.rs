@@ -135,6 +135,9 @@ pub struct RunFlags {
     /// Treat a run that matches no test files as a success
     #[serde(default)]
     pub pass_with_no_tests: bool,
+    /// CI mode: do not write new snapshots
+    #[serde(default)]
+    pub ci: bool,
 }
 
 /// Request to start watch mode
