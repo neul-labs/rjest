@@ -55,6 +55,9 @@ pub struct WorkerConfig {
     /// Regex pattern to filter test names
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_name_pattern: Option<String>,
+    /// Hide console output from tests
+    #[serde(default)]
+    pub silent: bool,
 }
 
 /// Result from running a test file
@@ -654,6 +657,7 @@ mod tests {
             restore_mocks: false,
             update_snapshots: false,
             test_name_pattern: None,
+            silent: false,
         };
 
         assert_eq!(config.test_timeout, 5000);
@@ -741,6 +745,7 @@ mod tests {
             restore_mocks: false,
             update_snapshots: false,
             test_name_pattern: Some("skip.*".to_string()),
+            silent: false,
         };
 
         assert_eq!(config.test_name_pattern, Some("skip.*".to_string()));

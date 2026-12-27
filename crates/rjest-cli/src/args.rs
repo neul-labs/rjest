@@ -51,6 +51,10 @@ pub struct Args {
     #[arg(long)]
     pub verbose: bool,
 
+    /// Hide console output from tests
+    #[arg(long)]
+    pub silent: bool,
+
     /// Specifies the maximum number of workers
     #[arg(short = 'w', long = "maxWorkers")]
     pub max_workers: Option<u32>,
@@ -132,6 +136,7 @@ impl Args {
             coverage: self.coverage,
             test_name_pattern: self.test_name_pattern.clone(),
             verbose: self.verbose,
+            silent: self.silent,
             pass_with_no_tests: self.pass_with_no_tests,
         }
     }
@@ -231,6 +236,7 @@ mod tests {
         assert!(!f.coverage);
         assert_eq!(f.test_name_pattern, None);
         assert!(!f.verbose);
+        assert!(!f.silent);
     }
 
     #[test]
@@ -324,6 +330,11 @@ mod tests {
     #[test]
     fn verbose() {
         assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn silent() {
+        assert!(flags(&["--silent"]).silent);
     }
 
     #[test]

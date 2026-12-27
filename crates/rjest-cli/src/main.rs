@@ -224,6 +224,9 @@ mod fallback {
         if args.verbose {
             cmd.arg("--verbose");
         }
+        if args.silent {
+            cmd.arg("--silent");
+        }
         if args.coverage {
             cmd.arg("--coverage");
         }

@@ -132,6 +132,9 @@ pub struct RunFlags {
     pub test_name_pattern: Option<String>,
     /// Verbose output
     pub verbose: bool,
+    /// Hide console output from tests
+    #[serde(default)]
+    pub silent: bool,
     /// Treat a run that matches no test files as a success
     #[serde(default)]
     pub pass_with_no_tests: bool,

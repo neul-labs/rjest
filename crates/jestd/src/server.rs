@@ -603,6 +603,7 @@ fn create_worker_config(
     config: &JestConfig,
     update_snapshots: bool,
     test_name_pattern: Option<String>,
+    silent: bool,
 ) -> WorkerConfig {
     WorkerConfig {
         root_dir: config.root_dir.clone(),
@@ -614,6 +615,7 @@ fn create_worker_config(
         restore_mocks: config.restore_mocks,
         update_snapshots,
         test_name_pattern,
+        silent,
     }
 }
 
@@ -1132,6 +1134,7 @@ async fn execute_single_project_tests(
         &config,
         request.flags.update_snapshots,
         request.flags.test_name_pattern.clone(),
+        request.flags.silent,
     );
 
     // Get max workers using helper

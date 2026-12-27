@@ -1250,9 +1250,14 @@ async function runTestFile(request) {
 
   try {
     // Create a module context with Jest globals
+    const silentConsole = {
+      log() {}, error() {}, warn() {}, info() {}, debug() {}, trace() {},
+      dir() {}, table() {}, time() {}, timeEnd() {}, group() {}, groupEnd() {},
+      assert() {},
+    };
     const context = {
       ...jestGlobals,
-      console,
+      console: config?.silent ? silentConsole : console,
       setTimeout: global.setTimeout,
       setInterval: global.setInterval,
       clearTimeout: global.clearTimeout,

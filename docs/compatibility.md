@@ -53,6 +53,7 @@
 | `--config`, `-c` | 1 | **Done** | Path to config file |
 | `--fallback-to-jest` | 1 | Planned | Force upstream Jest |
 | `--testNamePattern`, `-t` | 2 | **Done** | Filter by test name regex |
+| `--silent` | 2 | **Done** | Hide console output from tests |
 | `--onlyChanged`, `-o` | 3 | **Done** | Run tests affected by Git changes |
 | `--findRelatedTests` | 3 | **Done** | Follow local imports and literal requires transitively |
 | `--coverage` | 4 | Planned | Collect coverage |
