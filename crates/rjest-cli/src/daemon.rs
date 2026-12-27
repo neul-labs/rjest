@@ -26,12 +26,29 @@ pub fn ensure_running() -> Result<()> {
     loop {
         state = match state {
             DaemonManagerState::Checking => {
-                if client::ping()? {
-                    return Ok(());
+                if let Some(info) = client::ping_info()? {
+                    if version_matches(&info) {
+                        return Ok(());
+                    }
+                    eprintln!(
+                        "Restarting rjest daemon ({} -> {})",
+                        info.version,
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    stop().ok();
+                    start()?;
+                    DaemonManagerState::Starting { attempt: 1 }
+                } else if client::ping()? {
+                    // An old daemon that answers with a bare Pong: restart it.
+                    eprintln!("Restarting rjest daemon (unknown older version)");
+                    stop().ok();
+                    start()?;
+                    DaemonManagerState::Starting { attempt: 1 }
+                } else {
+                    eprintln!("Starting rjest daemon...");
+                    start()?;
+                    DaemonManagerState::Starting { attempt: 1 }
                 }
-                eprintln!("Starting rjest daemon...");
-                start()?;
-                DaemonManagerState::Starting { attempt: 1 }
             }
             DaemonManagerState::Starting { attempt } => {
                 if attempt > MAX_START_ATTEMPTS {
@@ -51,6 +68,11 @@ pub fn ensure_running() -> Result<()> {
             }
         };
     }
+}
+
+fn version_matches(info: &rjest_protocol::PongInfo) -> bool {
+    info.protocol == rjest_protocol::PROTOCOL_VERSION
+        && info.version == env!("CARGO_PKG_VERSION")
 }
 
 /// Start the daemon as a background process
@@ -244,4 +266,30 @@ pub fn health() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_matches_requires_the_same_version_and_protocol() {
+        let same = rjest_protocol::PongInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol: rjest_protocol::PROTOCOL_VERSION,
+        };
+        assert!(version_matches(&same));
+
+        let old_version = rjest_protocol::PongInfo {
+            version: "0.0.1".to_string(),
+            protocol: rjest_protocol::PROTOCOL_VERSION,
+        };
+        assert!(!version_matches(&old_version));
+
+        let old_protocol = rjest_protocol::PongInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol: rjest_protocol::PROTOCOL_VERSION + 1,
+        };
+        assert!(!version_matches(&old_protocol));
+    }
 }

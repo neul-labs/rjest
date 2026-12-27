@@ -79,6 +79,8 @@ pub enum Response {
     WatchStopped,
     /// Pong response to ping
     Pong,
+    /// Pong with daemon version and protocol number
+    PongInfo(PongInfo),
     /// Daemon status information
     Status(StatusResponse),
     /// Health check response

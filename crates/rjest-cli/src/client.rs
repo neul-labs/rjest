@@ -57,6 +57,35 @@ pub fn send_request(request: Request) -> Result<Response> {
     client.send_request(request)
 }
 
+/// Query the daemon's version handshake. Returns `None` for an unreachable
+/// daemon or an old daemon that only answers with a bare `Pong`.
+pub fn ping_info() -> Result<Option<rjest_protocol::PongInfo>> {
+    let socket = Socket::new(Protocol::Req0)?;
+    socket.set_opt::<SendTimeout>(Some(Duration::from_secs(2)))?;
+    socket.set_opt::<RecvTimeout>(Some(Duration::from_secs(2)))?;
+
+    let addr = ipc_address();
+    if socket.dial(&addr).is_err() {
+        return Ok(None);
+    }
+
+    let request_bytes = serde_json::to_vec(&Request::Ping)?;
+    if socket.send(&request_bytes).is_err() {
+        return Ok(None);
+    }
+
+    match socket.recv() {
+        Ok(bytes) => {
+            let response: Response = serde_json::from_slice(&bytes)?;
+            match response {
+                Response::PongInfo(info) => Ok(Some(info)),
+                _ => Ok(None),
+            }
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 /// Check if daemon is reachable
 pub fn ping() -> Result<bool> {
     let socket = Socket::new(Protocol::Req0)?;
@@ -76,7 +105,7 @@ pub fn ping() -> Result<bool> {
     match socket.recv() {
         Ok(bytes) => {
             let response: Response = serde_json::from_slice(&bytes)?;
-            Ok(matches!(response, Response::Pong))
+            Ok(matches!(response, Response::Pong | Response::PongInfo(_)))
         }
         Err(_) => Ok(false),
     }

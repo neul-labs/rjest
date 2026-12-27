@@ -407,7 +407,10 @@ async fn handle_request(msg: &[u8], state: &Arc<DaemonState>) -> Response {
     match request {
         Request::Ping => {
             debug!("Handling ping");
-            Response::Pong
+            Response::PongInfo(rjest_protocol::PongInfo {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                protocol: rjest_protocol::PROTOCOL_VERSION,
+            })
         }
 
         Request::Status => {
