@@ -53,6 +53,16 @@ fn render_human(response: &RunResponse, verbose: bool) -> Result<()> {
     Ok(())
 }
 
+/// Show a path relative to the current working directory when possible.
+fn display_path(path: &str) -> String {
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(relative) = std::path::Path::new(path).strip_prefix(&cwd) {
+            return relative.display().to_string();
+        }
+    }
+    path.to_string()
+}
+
 fn print_file_result(result: &TestFileResult, verbose: bool) {
     let status = if result.passed {
         "\x1b[32m PASS \x1b[0m"
@@ -60,7 +70,7 @@ fn print_file_result(result: &TestFileResult, verbose: bool) {
         "\x1b[31m FAIL \x1b[0m"
     };
 
-    println!("{} {}", status, result.path);
+    println!("{} {}", status, display_path(&result.path));
 
     if verbose {
         for test in &result.tests {
@@ -79,7 +89,7 @@ fn print_file_result(result: &TestFileResult, verbose: bool) {
 }
 
 fn print_failure(path: &str, test: &TestResult) {
-    println!("  \x1b[31m● {} > {}\x1b[0m", path, test.name);
+    println!("  \x1b[31m● {} > {}\x1b[0m", display_path(path), test.name);
     println!();
 
     if let Some(ref error) = test.error {
@@ -236,6 +246,14 @@ mod tests {
     fn summary_counts_files_that_were_not_run() {
         assert_eq!(suites_total_label(&response(1, 2, 0, false)), "3 total");
         assert_eq!(suites_total_label(&response(1, 1, 3, true)), "2 of 5 total");
+    }
+
+    #[test]
+    fn paths_are_shown_relative_to_the_working_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        let absolute = cwd.join("src/math.test.ts");
+        assert_eq!(display_path(&absolute.to_string_lossy()), "src/math.test.ts");
+        assert_eq!(display_path("/definitely/outside.test.ts"), "/definitely/outside.test.ts");
     }
 
     #[test]
