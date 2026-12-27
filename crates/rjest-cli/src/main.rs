@@ -51,6 +51,29 @@ fn daemon_coverage_warning(args: &Args) -> Option<&'static str> {
 }
 
 fn run_tests(args: Args) -> Result<()> {
+    if args.list_tests {
+        daemon::ensure_running()?;
+        let request = args.to_run_request()?;
+        let response = client::send_request(rjest_protocol::Request::ListTests(request))?;
+        match response {
+            rjest_protocol::Response::ListTests(files) => {
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&files)?);
+                } else {
+                    for file in files {
+                        println!("{file}");
+                    }
+                }
+                return Ok(());
+            }
+            rjest_protocol::Response::Error(err) => {
+                eprintln!("Error listing tests: {}", err.message);
+                std::process::exit(1);
+            }
+            _ => anyhow::bail!("Unexpected response to --listTests"),
+        }
+    }
+
     if let Some(warning) = daemon_coverage_warning(&args) {
         eprintln!("{warning}");
     }

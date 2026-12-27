@@ -83,6 +83,10 @@ pub struct Args {
     #[arg(long = "passWithNoTests")]
     pub pass_with_no_tests: bool,
 
+    /// List the test files that would run and exit
+    #[arg(long = "listTests")]
+    pub list_tests: bool,
+
     /// Force fallback to upstream Jest
     #[arg(long = "fallback-to-jest")]
     pub fallback_to_jest: bool,
@@ -332,6 +336,12 @@ mod tests {
     #[test]
     fn verbose() {
         assert!(flags(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn list_tests() {
+        let args = Args::try_parse_from(["jest", "--listTests"]).unwrap();
+        assert!(args.list_tests);
     }
 
     #[test]
