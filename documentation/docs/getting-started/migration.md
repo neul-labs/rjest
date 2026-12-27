@@ -107,6 +107,81 @@ jest
 jest --verbose
 ```
 
+## Coming from ts-jest
+
+ts-jest type-checks files and reads `tsconfig.json` including `paths`. rjest
+parses `.ts`, `.tsx`, `.mts` and `.cts` with SWC and strips types without
+type-checking (types are parsed and stripped by `strip` in
+`crates/jestd/src/transform/mod.rs`); `preset: 'ts-jest'` is not read and
+`transform` for TypeScript/TSX is not needed. `tsconfig.json` `paths` also are
+not applied: map them with `moduleNameMapper` instead.
+
+Before:
+
+```javascript title="jest.config.js (ts-jest)"
+module.exports = {
+  preset: 'ts-jest',
+  testEnvironment: 'node',
+  transform: { '^.+\.tsx?$': 'ts-jest' },
+  globals: { 'ts-jest': { tsconfig: 'tsconfig.test.json' } },
+};
+```
+
+After:
+
+```javascript title="jest.config.js (rjest)"
+module.exports = {
+  testEnvironment: 'node',
+  moduleNameMapper: {
+    '^@/(.*)$': '<rootDir>/src/$1',
+  },
+};
+```
+
+What changes:
+
+- Type errors no longer fail the run; run `tsc --noEmit` separately if you need
+  type-checking.
+- `isolatedModules` is effectively always on (each file is transformed alone by
+  SWC).
+- `tsconfig.json` `paths` need matching `moduleNameMapper` entries;
+  `jsxImportSource`/custom JSX factories beyond the parsed JSX syntax are not
+  applied.
+- Decorators are parsed (`decorators: true` in `syntax_for`), but
+  `emitDecoratorMetadata` is not emitted.
+
+## Coming from babel-jest
+
+rjest transforms `.ts`, `.tsx`, `.jsx`, `.mts` and `.cts` with SWC and leaves
+plain `.js` untouched (`transform_with_native_swc` returns the source as-is).
+Babel plugins, presets and `babel.config.js` are not applied. If your project
+depends on a Babel plugin, keep those files on Jest with
+`--fallback-to-jest` or map the fixture to Jest.
+
+Before:
+
+```javascript title="jest.config.js (babel-jest)"
+module.exports = {
+  transform: { '^.+\.[jt]sx?$': 'babel-jest' },
+};
+```
+
+After:
+
+```javascript title="jest.config.js (rjest)"
+module.exports = {
+  // JSX/TS transforms are built in; remove babel-jest.
+};
+```
+
+What changes:
+
+- Babel plugins (decorator metadata, macros, `styled-components`, custom
+  presets) are not applied; only SWC's TypeScript/JSX transform runs.
+- `.js` files are not transformed, so experimental syntax in plain `.js`
+  (decorators, etc.) must move to `.ts`/`.jsx` or stay on Jest.
+- Use `npx rjest --fallback-to-jest` for a suite that still needs Babel.
+
 ## Common Migration Issues
 
 ### Issue: "Cannot use import statement outside a module"
