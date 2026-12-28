@@ -8,7 +8,9 @@ fn parse_max_workers(value: &str) -> std::result::Result<u32, String> {
             .parse()
             .map_err(|_| format!("invalid maxWorkers percentage: {value}"))?;
         if !(pct > 0.0) {
-            return Err(format!("maxWorkers percentage must be greater than 0: {value}"));
+            return Err(format!(
+                "maxWorkers percentage must be greater than 0: {value}"
+            ));
         }
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
