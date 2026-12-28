@@ -1,5 +1,6 @@
 use anyhow::Result;
 use rjest_protocol::{RunResponse, TestFileResult, TestResult, TestStatus};
+use std::io::IsTerminal;
 
 use crate::args::Args;
 
@@ -8,9 +9,57 @@ pub fn render(response: &RunResponse, args: &Args) -> Result<()> {
     if args.json || args.machine {
         render_json(response)?;
     } else {
-        render_human(response, args.verbose)?;
+        let style = Style::for_args(args, std::io::stdout().is_terminal());
+        render_human(response, args.verbose, style)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Style {
+    enabled: bool,
+}
+
+impl Style {
+    fn new(enabled: bool) -> Self {
+        Self { enabled }
+    }
+
+    fn for_args(args: &Args, is_tty: bool) -> Self {
+        let no_color_env = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        let enabled = if args.no_colors {
+            false
+        } else if args.colors {
+            true
+        } else {
+            is_tty && !no_color_env
+        };
+        Self::new(enabled)
+    }
+
+    fn paint(&self, code: &str, text: impl AsRef<str>) -> String {
+        if self.enabled {
+            format!("\x1b[{}m{}\x1b[0m", code, text.as_ref())
+        } else {
+            text.as_ref().to_string()
+        }
+    }
+
+    fn green(&self, text: impl AsRef<str>) -> String {
+        self.paint("32", text)
+    }
+
+    fn red(&self, text: impl AsRef<str>) -> String {
+        self.paint("31", text)
+    }
+
+    fn yellow(&self, text: impl AsRef<str>) -> String {
+        self.paint("33", text)
+    }
+
+    fn magenta(&self, text: impl AsRef<str>) -> String {
+        self.paint("35", text)
+    }
 }
 
 fn render_json(response: &RunResponse) -> Result<()> {
@@ -19,10 +68,10 @@ fn render_json(response: &RunResponse) -> Result<()> {
     Ok(())
 }
 
-fn render_human(response: &RunResponse, verbose: bool) -> Result<()> {
+fn render_human(response: &RunResponse, verbose: bool, style: Style) -> Result<()> {
     // Print per-file results
     for file_result in &response.test_results {
-        print_file_result(file_result, verbose);
+        print_file_result(file_result, verbose, style);
     }
 
     // Print failures in detail
@@ -42,44 +91,41 @@ fn render_human(response: &RunResponse, verbose: bool) -> Result<()> {
         println!("Failures:");
         println!();
         for (path, test) in failures {
-            print_failure(path, test);
+            print_failure(path, test, style);
         }
     }
 
     // Print summary
     println!();
-    print_summary(response);
+    print_summary(response, style);
 
     Ok(())
 }
 
-fn print_file_result(result: &TestFileResult, verbose: bool) {
+fn print_file_result(result: &TestFileResult, verbose: bool, style: Style) {
     let status = if result.passed {
-        "\x1b[32m PASS \x1b[0m"
+        style.green(" PASS ")
     } else {
-        "\x1b[31m FAIL \x1b[0m"
+        style.red(" FAIL ")
     };
 
     println!("{} {}", status, result.path);
 
     if verbose {
         for test in &result.tests {
-            let (icon, color) = match test.status {
-                TestStatus::Passed => ("✓", "\x1b[32m"),
-                TestStatus::Failed => ("✕", "\x1b[31m"),
-                TestStatus::Skipped => ("○", "\x1b[33m"),
-                TestStatus::Todo => ("✎", "\x1b[35m"),
+            let text = match test.status {
+                TestStatus::Passed => style.green(format!("✓ {}", test.name)),
+                TestStatus::Failed => style.red(format!("✕ {}", test.name)),
+                TestStatus::Skipped => style.yellow(format!("○ {}", test.name)),
+                TestStatus::Todo => style.magenta(format!("✎ {}", test.name)),
             };
-            println!(
-                "  {}{} {}\x1b[0m ({} ms)",
-                color, icon, test.name, test.duration_ms
-            );
+            println!("  {} ({} ms)", text, test.duration_ms);
         }
     }
 }
 
-fn print_failure(path: &str, test: &TestResult) {
-    println!("  \x1b[31m● {} > {}\x1b[0m", path, test.name);
+fn print_failure(path: &str, test: &TestResult, style: Style) {
+    println!("  {}", style.red(format!("● {} > {}", path, test.name)));
     println!();
 
     if let Some(ref error) = test.error {
@@ -93,9 +139,9 @@ fn print_failure(path: &str, test: &TestResult) {
         if let Some(ref diff) = error.diff {
             for line in diff.lines() {
                 let colored = if line.starts_with('+') {
-                    format!("\x1b[32m{}\x1b[0m", line)
+                    style.green(line)
                 } else if line.starts_with('-') {
-                    format!("\x1b[31m{}\x1b[0m", line)
+                    style.red(line)
                 } else {
                     line.to_string()
                 };
@@ -141,14 +187,15 @@ fn tests_summary_line(response: &RunResponse) -> String {
     format!("{}, {} total", parts.join(", "), total)
 }
 
-fn print_summary(response: &RunResponse) {
+fn print_summary(response: &RunResponse, style: Style) {
     let suites_status = if response.num_failed_suites > 0 {
         format!(
-            "\x1b[31m{} failed\x1b[0m, {} passed",
-            response.num_failed_suites, response.num_passed_suites
+            "{}, {} passed",
+            style.red(format!("{} failed", response.num_failed_suites)),
+            response.num_passed_suites
         )
     } else {
-        format!("\x1b[32m{} passed\x1b[0m", response.num_passed_suites)
+        style.green(format!("{} passed", response.num_passed_suites))
     };
 
     println!(
@@ -171,7 +218,7 @@ fn print_summary(response: &RunResponse) {
             parts.push(format!("{} updated", snap.updated));
         }
         if snap.unmatched > 0 {
-            parts.push(format!("\x1b[31m{} failed\x1b[0m", snap.unmatched));
+            parts.push(style.red(format!("{} failed", snap.unmatched)));
         }
         if !parts.is_empty() {
             println!("Snapshots:   {}", parts.join(", "));
@@ -183,7 +230,7 @@ fn print_summary(response: &RunResponse) {
     println!("Time:        {:.3} s", duration_secs);
 
     if let Some(notice) = bail_notice(response) {
-        println!("\x1b[31m{}\x1b[0m", notice);
+        println!("{}", style.red(notice));
     }
 }
 
@@ -222,6 +269,7 @@ fn bail_notice(response: &RunResponse) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
     fn response(failed: u32, passed: u32, not_run: u32, bailed: bool) -> RunResponse {
         RunResponse {
@@ -248,16 +296,47 @@ mod tests {
         r.num_todo_tests = 1;
         r.num_passed_tests = 3;
         let line = tests_summary_line(&r);
-        let plain = line.replace("\x1b[31m", "").replace("\x1b[33m", "")
-            .replace("\x1b[35m", "").replace("\x1b[32m", "").replace("\x1b[0m", "");
+        let plain = line
+            .replace("\x1b[31m", "")
+            .replace("\x1b[33m", "")
+            .replace("\x1b[35m", "")
+            .replace("\x1b[32m", "")
+            .replace("\x1b[0m", "");
         assert_eq!(plain, "1 failed, 2 skipped, 1 todo, 3 passed, 7 total");
 
         let mut ok = response(0, 0, 0, false);
         ok.num_passed_tests = 2;
         assert_eq!(
-            tests_summary_line(&ok).replace("\x1b[32m", "").replace("\x1b[0m", ""),
+            tests_summary_line(&ok)
+                .replace("\x1b[32m", "")
+                .replace("\x1b[0m", ""),
             "2 passed, 2 total"
         );
+    }
+
+    #[test]
+    fn style_respects_flags_and_no_color() {
+        let mut args = Args::parse_from(["jest"]);
+        assert!(Style::for_args(&args, true).enabled);
+        assert!(!Style::for_args(&args, false).enabled);
+        args.colors = true;
+        assert!(Style::for_args(&args, false).enabled);
+        args.colors = false;
+        args.no_colors = true;
+        assert!(!Style::for_args(&args, true).enabled);
+    }
+
+    #[test]
+    fn plain_style_has_no_escape_codes() {
+        let style = Style::new(false);
+        assert_eq!(style.green("PASS"), "PASS");
+        assert_eq!(style.red("FAIL"), "FAIL");
+        assert!(!style.yellow("x").contains("\x1b["));
+    }
+
+    #[test]
+    fn colored_style_wraps_escapes() {
+        assert_eq!(Style::new(true).green("PASS"), "\x1b[32mPASS\x1b[0m");
     }
 
     #[test]
