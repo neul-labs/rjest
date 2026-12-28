@@ -532,6 +532,18 @@ async fn handle_request(msg: &[u8], state: &Arc<DaemonState>) -> Response {
             }
         },
 
+        Request::ListTests(list_request) => match list_tests(&list_request, state).await {
+            Ok(files) => Response::ListTests(files),
+            Err(e) => {
+                error!("Listing tests failed: {}", e);
+                Response::Error(ErrorResponse {
+                    code: ErrorCode::InternalError,
+                    message: e.to_string(),
+                    details: Some(format!("{:?}", e)),
+                })
+            }
+        },
+
         Request::WatchStart(watch_request) => {
             match start_watch_session(&watch_request, state).await {
                 Ok(response) => Response::WatchStarted(response),
@@ -642,6 +654,20 @@ fn effective_bail(bail_flag: Option<u32>, config_bail: u32) -> u32 {
 }
 
 #[instrument(skip(state), fields(project = %request.project_root))]
+/// Discover the test files that a run request would execute, without running them.
+async fn list_tests(request: &RunRequest, state: &Arc<DaemonState>) -> Result<Vec<String>> {
+    let project_root = validate_project_root(&request.project_root)?;
+    let config = state.get_or_load_config_async(&project_root).await?;
+    let discovery = TestDiscovery::new((*config).clone());
+    let mut files: Vec<String> = discovery
+        .find_tests_matching(&request.patterns)?
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
 async fn execute_tests(request: &RunRequest, state: &Arc<DaemonState>) -> Result<RunResponse> {
     // Validate and canonicalize project root
     let project_root = validate_project_root(&request.project_root)?;
@@ -1673,6 +1699,24 @@ mod tests {
     fn bail_comes_from_the_config_when_the_flag_is_absent() {
         assert_eq!(effective_bail(None, 3), 3);
         assert_eq!(effective_bail(None, 0), 0);
+    }
+
+    #[tokio::test]
+    async fn list_tests_returns_matching_files_sorted() {
+        let state = Arc::new(DaemonState::new());
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("minimal-project");
+        let request = RunRequest {
+            project_root: fixture.to_string_lossy().into_owned(),
+            patterns: Vec::new(),
+            flags: RunFlags::default(),
+        };
+        let files = list_tests(&request, &state).await.unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files[0].ends_with(".test.js"), "{:?}", files);
+        assert!(files[0] <= files[1], "list must be sorted: {:?}", files);
     }
 
     #[test]

@@ -49,6 +49,8 @@ where
 pub enum Request {
     /// Run tests matching the given patterns
     Run(RunRequest),
+    /// List the test files matching the given patterns without running them
+    ListTests(RunRequest),
     /// Start a watch session
     WatchStart(WatchStartRequest),
     /// Poll for changes in watch mode
@@ -71,6 +73,8 @@ pub enum Request {
 pub enum Response {
     /// Test run results
     Run(RunResponse),
+    /// Sorted list of test files that would run
+    ListTests(Vec<String>),
     /// Watch session started with initial run results
     WatchStarted(WatchStartedResponse),
     /// Watch poll results
