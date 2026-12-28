@@ -6,8 +6,9 @@
  * runs tests, and returns results via stdout.
  */
 
+const crypto = require('crypto');
 const vm = require('vm');
-const { types } = require('util');
+const { inspect, types } = require('util');
 const path = require('path');
 const fs = require('fs');
 const Module = require('module');
@@ -31,7 +32,7 @@ function transformCode(filePath, source) {
   }
 
   // Check cache
-  const cacheKey = filePath + ':' + Buffer.from(source).toString('base64').slice(0, 32);
+  const cacheKey = filePath + ':' + crypto.createHash('sha1').update(source).digest('hex');
   if (transformCache.has(cacheKey)) {
     return transformCache.get(cacheKey);
   }
@@ -207,6 +208,7 @@ installRequireHook();
 
 // Test state
 let currentTestFile = null;
+let defaultTestTimeout = 5000;
 let testResults = [];
 let currentDescribe = [];
 let hooks = { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
@@ -390,17 +392,108 @@ try {
   expect = createSimpleExpect();
 }
 
+/**
+ * Deep equality with the semantics of Jest's toEqual: key order and undefined
+ * properties do not matter, so even [undefined] equals []. Types are checked by
+ * tag, not by constructor, because test files run in a VM context with their own
+ * Map, Date, Error, etc.
+ */
+function equals(a, b, ancestors = []) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+
+  const tag = Object.prototype.toString.call(a);
+  if (tag !== Object.prototype.toString.call(b)) return false;
+
+  if (types.isNativeError(a) && types.isNativeError(b)) return a.message === b.message;
+  if (types.isDate(a) && types.isDate(b)) return Object.is(a.getTime(), b.getTime());
+  if (types.isRegExp(a) && types.isRegExp(b)) return a.source === b.source && a.flags === b.flags;
+  if (types.isBoxedPrimitive(a) && types.isBoxedPrimitive(b)) {
+    return Object.is(a.valueOf(), b.valueOf());
+  }
+  if (types.isTypedArray(a) && types.isTypedArray(b)) {
+    return (
+      Buffer.isBuffer(a) === Buffer.isBuffer(b) &&
+      a.length === b.length &&
+      a.every((value, i) => Object.is(value, b[i]))
+    );
+  }
+  if (tag === '[object URL]') return a.href === b.href;
+
+  // A cycle matches when both sides point back to the same level
+  const seen = ancestors.find(([x, y]) => x === a || y === b);
+  if (seen) return seen[0] === a && seen[1] === b;
+
+  const pairs = [...ancestors, [a, b]];
+  const same = (x, y) => equals(x, y, pairs);
+
+  if ((types.isMap(a) && types.isMap(b)) || (types.isSet(a) && types.isSet(b))) {
+    if (!equalEntries(a, b, same)) return false;
+  } else if (!Array.isArray(a) && a[Symbol.iterator] && b[Symbol.iterator]) {
+    // Other iterables, e.g. URLSearchParams, whose content is not in properties
+    const rest = b[Symbol.iterator]();
+    for (const value of a) {
+      const next = rest.next();
+      if (next.done || !same(value, next.value)) return false;
+    }
+    if (!rest.next().done) return false;
+  }
+
+  const own = (object, key) =>
+    Object.prototype.propertyIsEnumerable.call(object, key) ? object[key] : undefined;
+  const keys = new Set([...Reflect.ownKeys(a), ...Reflect.ownKeys(b)]);
+  return [...keys].every((key) => same(own(a, key), own(b, key)));
+}
+
+/**
+ * Compare the entries of two Maps or two Sets, in any order
+ */
+function equalEntries(a, b, same) {
+  if (a.size !== b.size) return false;
+
+  // A Set has no values, so its entries are [key]
+  const entries = (collection) =>
+    types.isMap(collection) ? [...collection] : [...collection].map((key) => [key]);
+
+  const matched = new Set();
+  const unmatched = [];
+  for (const [key, value] of entries(a)) {
+    if (b.has(key) && (types.isSet(b) || same(value, b.get(key)))) {
+      matched.add(key);
+    } else {
+      unmatched.push([key, value]);
+    }
+  }
+
+  // The rest can only match by deep equality of the keys, each entry once
+  const candidates = entries(b).filter(([key]) => !matched.has(key));
+  return unmatched.every(([key, value]) => {
+    const i = candidates.findIndex(([k, v]) => same(key, k) && same(value, v));
+    if (i === -1) return false;
+    candidates.splice(i, 1);
+    return true;
+  });
+}
+
+/**
+ * Format a value for an error message; unlike JSON.stringify this shows Maps,
+ * Sets, undefined and cycles
+ */
+function show(value) {
+  return inspect(value, { depth: 10, breakLength: Infinity });
+}
+
 function createSimpleExpect() {
   return function expect(actual) {
-    return {
+    const matchers = {
       toBe(expected) {
         if (actual !== expected) {
           throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
         }
       },
       toEqual(expected) {
-        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-          throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
+        if (!equals(actual, expected)) {
+          throw new Error(`Expected ${show(expected)} but got ${show(actual)}`);
         }
       },
       toBeTruthy() {
@@ -529,9 +622,9 @@ function createSimpleExpect() {
         if (!Array.isArray(actual)) {
           throw new Error('toContainEqual expects an array');
         }
-        const found = actual.some(item => JSON.stringify(item) === JSON.stringify(expected));
+        const found = actual.some(item => equals(item, expected));
         if (!found) {
-          throw new Error(`Expected array to contain equal to ${JSON.stringify(expected)}`);
+          throw new Error(`Expected array to contain equal to ${show(expected)}`);
         }
       },
       toHaveBeenCalled() {
@@ -548,11 +641,66 @@ function createSimpleExpect() {
         if (!actual.mock) {
           throw new Error('Expected a mock function');
         }
-        const found = actual.mock.calls.some(call =>
-          JSON.stringify(call) === JSON.stringify(args)
+        const found = actual.mock.calls.some(
+          call => call.length === args.length && equals(call, args)
         );
         if (!found) {
-          throw new Error(`Expected mock to have been called with ${JSON.stringify(args)}`);
+          throw new Error(`Expected mock to have been called with ${show(args)}`);
+        }
+      },
+      toHaveBeenLastCalledWith(...args) {
+        if (!actual.mock || actual.mock.calls.length === 0) {
+          throw new Error('Expected mock function to have been called');
+        }
+        const call = actual.mock.calls[actual.mock.calls.length - 1];
+        if (JSON.stringify(call) !== JSON.stringify(args)) {
+          throw new Error(`Expected last call to be ${JSON.stringify(args)} but got ${JSON.stringify(call)}`);
+        }
+      },
+      toHaveBeenNthCalledWith(n, ...args) {
+        if (!actual.mock || actual.mock.calls.length < n) {
+          throw new Error(`Expected mock function to have been called at least ${n} times`);
+        }
+        const call = actual.mock.calls[n - 1];
+        if (JSON.stringify(call) !== JSON.stringify(args)) {
+          throw new Error(`Expected call ${n} to be ${JSON.stringify(args)} but got ${JSON.stringify(call)}`);
+        }
+      },
+      toHaveReturned() {
+        if (!actual.mock || !actual.mock.results.some(r => r.type === 'return')) {
+          throw new Error('Expected mock function to have returned');
+        }
+      },
+      toHaveReturnedTimes(n) {
+        if (!actual.mock) {
+          throw new Error('Expected a mock function');
+        }
+        const count = actual.mock.results.filter(r => r.type === 'return').length;
+        if (count !== n) {
+          throw new Error(`Expected mock to have returned ${n} times but returned ${count} times`);
+        }
+      },
+      toHaveReturnedWith(value) {
+        if (!actual.mock || !actual.mock.results.some(r => r.type === 'return' && JSON.stringify(r.value) === JSON.stringify(value))) {
+          throw new Error(`Expected mock to have returned ${JSON.stringify(value)}`);
+        }
+      },
+      toHaveLastReturnedWith(value) {
+        if (!actual.mock || actual.mock.results.length === 0) {
+          throw new Error('Expected mock function to have returned');
+        }
+        const result = actual.mock.results[actual.mock.results.length - 1];
+        if (result.type !== 'return' || JSON.stringify(result.value) !== JSON.stringify(value)) {
+          throw new Error(`Expected last return to be ${JSON.stringify(value)} but got ${JSON.stringify(result.value)}`);
+        }
+      },
+      toHaveNthReturnedWith(n, value) {
+        if (!actual.mock || actual.mock.results.length < n) {
+          throw new Error(`Expected mock function to have returned at least ${n} times`);
+        }
+        const result = actual.mock.results[n - 1];
+        if (result.type !== 'return' || JSON.stringify(result.value) !== JSON.stringify(value)) {
+          throw new Error(`Expected return ${n} to be ${JSON.stringify(value)} but got ${JSON.stringify(result.value)}`);
         }
       },
       toMatchSnapshot(hint) {
@@ -568,16 +716,17 @@ function createSimpleExpect() {
         }
       },
       toMatchInlineSnapshot(inlineSnapshot) {
+        if (inlineSnapshot === undefined) {
+          // Recording the snapshot would need source code rewriting, as Jest does
+          throw new Error(
+            'rjest does not write inline snapshots yet; run once with --fallback-to-jest -u to record it'
+          );
+        }
+
         const serialized = serializeSnapshot(actual);
         // Normalize whitespace for comparison
         const normalizedActual = serialized.trim();
         const normalizedExpected = (inlineSnapshot || '').trim();
-
-        if (inlineSnapshot === undefined) {
-          // No inline snapshot provided - this would need source code rewriting
-          // For now, just pass (Jest would update the source file)
-          return;
-        }
 
         if (normalizedActual !== normalizedExpected) {
           throw new Error(
@@ -592,8 +741,8 @@ function createSimpleExpect() {
           }
         },
         toEqual(expected) {
-          if (JSON.stringify(actual) === JSON.stringify(expected)) {
-            throw new Error(`Expected not equal to ${JSON.stringify(expected)}`);
+          if (equals(actual, expected)) {
+            throw new Error(`Expected not equal to ${show(expected)}`);
           }
         },
         toBeNull() {
@@ -640,6 +789,56 @@ function createSimpleExpect() {
             throw new Error('Expected mock function not to have been called');
           }
         },
+        toHaveBeenLastCalledWith(...args) {
+          if (actual.mock && actual.mock.calls.length > 0) {
+            const call = actual.mock.calls[actual.mock.calls.length - 1];
+            if (JSON.stringify(call) === JSON.stringify(args)) {
+              throw new Error(`Expected last call not to be ${JSON.stringify(args)}`);
+            }
+          }
+        },
+        toHaveBeenNthCalledWith(n, ...args) {
+          if (actual.mock && actual.mock.calls.length >= n) {
+            const call = actual.mock.calls[n - 1];
+            if (JSON.stringify(call) === JSON.stringify(args)) {
+              throw new Error(`Expected call ${n} not to be ${JSON.stringify(args)}`);
+            }
+          }
+        },
+        toHaveReturned() {
+          if (actual.mock && actual.mock.results.some(r => r.type === 'return')) {
+            throw new Error('Expected mock function not to have returned');
+          }
+        },
+        toHaveReturnedTimes(n) {
+          if (actual.mock) {
+            const count = actual.mock.results.filter(r => r.type === 'return').length;
+            if (count === n) {
+              throw new Error(`Expected mock not to have returned ${n} times`);
+            }
+          }
+        },
+        toHaveReturnedWith(value) {
+          if (actual.mock && actual.mock.results.some(r => r.type === 'return' && JSON.stringify(r.value) === JSON.stringify(value))) {
+            throw new Error(`Expected mock not to have returned ${JSON.stringify(value)}`);
+          }
+        },
+        toHaveLastReturnedWith(value) {
+          if (actual.mock && actual.mock.results.length > 0) {
+            const result = actual.mock.results[actual.mock.results.length - 1];
+            if (result.type === 'return' && JSON.stringify(result.value) === JSON.stringify(value)) {
+              throw new Error(`Expected last return not to be ${JSON.stringify(value)}`);
+            }
+          }
+        },
+        toHaveNthReturnedWith(n, value) {
+          if (actual.mock && actual.mock.results.length >= n) {
+            const result = actual.mock.results[n - 1];
+            if (result.type === 'return' && JSON.stringify(result.value) === JSON.stringify(value)) {
+              throw new Error(`Expected return ${n} not to be ${JSON.stringify(value)}`);
+            }
+          }
+        },
         toBeNaN() {
           if (Number.isNaN(actual)) {
             throw new Error('Expected not NaN');
@@ -647,9 +846,9 @@ function createSimpleExpect() {
         },
         toContainEqual(expected) {
           if (Array.isArray(actual)) {
-            const found = actual.some(item => JSON.stringify(item) === JSON.stringify(expected));
+            const found = actual.some(item => equals(item, expected));
             if (found) {
-              throw new Error(`Expected array not to contain equal to ${JSON.stringify(expected)}`);
+              throw new Error(`Expected array not to contain equal to ${show(expected)}`);
             }
           }
         },
@@ -663,8 +862,8 @@ function createSimpleExpect() {
         },
         async toEqual(expected) {
           const resolved = await actual;
-          if (JSON.stringify(resolved) !== JSON.stringify(expected)) {
-            throw new Error(`Expected ${JSON.stringify(expected)} but got ${JSON.stringify(resolved)}`);
+          if (!equals(resolved, expected)) {
+            throw new Error(`Expected ${show(expected)} but got ${show(resolved)}`);
           }
         },
       },
@@ -684,6 +883,13 @@ function createSimpleExpect() {
         },
       },
     };
+    matchers.toBeCalled = matchers.toHaveBeenCalled;
+    matchers.toBeCalledTimes = matchers.toHaveBeenCalledTimes;
+    matchers.toBeCalledWith = matchers.toHaveBeenCalledWith;
+    matchers.lastCalledWith = matchers.toHaveBeenLastCalledWith;
+    matchers.nthCalledWith = matchers.toHaveBeenNthCalledWith;
+    matchers.not.toBeCalled = matchers.not.toHaveBeenCalled;
+    return matchers;
   };
 }
 
@@ -827,7 +1033,8 @@ const jestGlobals = {
     currentDescribe.pop();
   },
 
-  test(name, fn, timeout = undefined) {
+  test(name, fn, timeout) {
+    timeout = timeout ?? defaultTestTimeout;
     const fullName = [...currentDescribe, name].join(' > ');
     const startTime = Date.now();
     const effectiveTimeout = timeout ?? currentConfig?.test_timeout ?? 5000;
@@ -942,6 +1149,9 @@ const jestGlobals = {
   expect,
 
   jest: {
+    setTimeout(ms) {
+      defaultTestTimeout = ms;
+    },
     fn(impl) {
       const mockFn = function (...args) {
         mockFn.mock.calls.push(args);
@@ -1166,10 +1376,27 @@ jestGlobals.describe.each = function(cases) {
 };
 
 function formatError(e) {
+  let location = null;
+  if (e.stack && currentTestFile) {
+    for (const frame of String(e.stack).split('\n')) {
+      const index = frame.indexOf(currentTestFile);
+      if (index === -1) continue;
+      const match = frame.slice(index + currentTestFile.length).match(/^:(\d+)(?::(\d+))?/);
+      if (match) {
+        location = {
+          file: currentTestFile,
+          line: Number(match[1]),
+          column: match[2] ? Number(match[2]) : null,
+        };
+        break;
+      }
+    }
+  }
   return {
     message: e.message || String(e),
     stack: e.stack || null,
     diff: e.matcherResult?.message || null,
+    location,
   };
 }
 
@@ -1220,6 +1447,7 @@ async function runTestFile(request) {
 
   currentTestFile = testPath;
   currentConfig = config;
+  defaultTestTimeout = 5000;
   testResults = [];
   currentDescribe = [];
   hooks = { beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
