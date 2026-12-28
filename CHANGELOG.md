@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Daemon runs warn that `--coverage` is not supported instead of ignoring it silently ([#37](https://github.com/neul-labs/rjest/pull/37)).
 
 ### Fixed
+- `jest.useFakeTimers` honours the `now` and `doNotFake` options, matching Jest ([#112](https://github.com/neul-labs/rjest/issues/112)).
 - `toMatchInlineSnapshot()` with no recorded snapshot now fails with an explanation instead of passing.
 - `--bail` and the config's `bail` are honoured by the daemon ([#27](https://github.com/neul-labs/rjest/pull/27)).
 - Configs that use `[transformer, options]` entries in `transform`, as ts-jest recommends, now load.
