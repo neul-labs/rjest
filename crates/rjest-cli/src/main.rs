@@ -27,11 +27,21 @@ fn main() -> Result<()> {
     }
 
     // Handle fallback to upstream Jest
-    if args.fallback_to_jest || std::env::var("RJEST_FALLBACK").is_ok() {
+    if args.fallback_to_jest || fallback_requested(std::env::var("RJEST_FALLBACK").ok().as_deref())
+    {
         return fallback::run_upstream_jest(&args);
     }
 
     run_tests(args)
+}
+
+/// Whether the value of `RJEST_FALLBACK` asks for upstream Jest
+fn fallback_requested(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        ["1", "true", "yes"]
+            .iter()
+            .any(|on| value.eq_ignore_ascii_case(on))
+    })
 }
 
 fn daemon_coverage_warning(args: &Args) -> Option<&'static str> {
@@ -278,6 +288,17 @@ mod tests {
 
     fn args(argv: &[&str]) -> Args {
         Args::try_parse_from(std::iter::once("jest").chain(argv.iter().copied())).unwrap()
+    }
+
+    #[test]
+    fn fallback_env_needs_a_truthy_value() {
+        for value in ["1", "true", "TRUE", "yes", "Yes"] {
+            assert!(fallback_requested(Some(value)), "{value:?}");
+        }
+        for value in ["", "0", "false", "False", "no", "2"] {
+            assert!(!fallback_requested(Some(value)), "{value:?}");
+        }
+        assert!(!fallback_requested(None));
     }
 
     #[test]
