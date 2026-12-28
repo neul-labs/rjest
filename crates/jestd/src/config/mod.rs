@@ -33,7 +33,7 @@ pub struct JestConfig {
     #[serde(default)]
     pub module_paths: Vec<String>,
     #[serde(default)]
-    pub transform: HashMap<String, String>,
+    pub transform: HashMap<String, TransformEntry>,
     pub transform_ignore_patterns: Vec<String>,
     #[serde(default)]
     pub setup_files: Vec<PathBuf>,
@@ -72,6 +72,15 @@ pub struct JestConfig {
     /// Cached compiled patterns (computed lazily)
     #[serde(skip)]
     pub patterns: Option<JestConfigPatterns>,
+}
+
+/// A `transform` value: a transformer path, or a `[path, options]` pair.
+/// The daemon compiles files with SWC, so neither part is used beyond loading the config.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TransformEntry {
+    Path(String),
+    WithOptions(String, serde_json::Value),
 }
 
 fn default_timeout() -> u32 {
@@ -332,7 +341,7 @@ fn num_cpus() -> usize {
 mod tests {
     use super::*;
 
-    fn config_with_bail(bail: &str) -> JestConfig {
+    fn config_with(extra: &str) -> JestConfig {
         let json = format!(
             r#"{{
                 "rootDir": "/project", "roots": ["/project"], "testMatch": [],
@@ -342,19 +351,50 @@ mod tests {
                 "coveragePathIgnorePatterns": [], "coverageReporters": [],
                 "maxWorkers": "50%"{}
             }}"#,
-            bail
+            extra
         );
         serde_json::from_str(&json).unwrap()
     }
 
     #[test]
     fn bail_from_config_accepts_numbers_and_booleans() {
-        assert_eq!(config_with_bail("").bail, 0);
-        assert_eq!(config_with_bail(r#", "bail": null"#).bail, 0);
-        assert_eq!(config_with_bail(r#", "bail": 0"#).bail, 0);
-        assert_eq!(config_with_bail(r#", "bail": 3"#).bail, 3);
-        assert_eq!(config_with_bail(r#", "bail": true"#).bail, 1);
-        assert_eq!(config_with_bail(r#", "bail": false"#).bail, 0);
+        assert_eq!(config_with("").bail, 0);
+        assert_eq!(config_with(r#", "bail": null"#).bail, 0);
+        assert_eq!(config_with(r#", "bail": 0"#).bail, 0);
+        assert_eq!(config_with(r#", "bail": 3"#).bail, 3);
+        assert_eq!(config_with(r#", "bail": true"#).bail, 1);
+        assert_eq!(config_with(r#", "bail": false"#).bail, 0);
+    }
+
+    #[test]
+    fn transform_accepts_a_path_or_a_path_with_options() {
+        let transform = config_with(
+            r#", "transform": {
+                "^.+\\.tsx?$": ["ts-jest", {"tsconfig": "tsconfig.test.json"}],
+                "^.+\\.jsx?$": ["babel-jest", {"presets": ["@babel/preset-env"]}],
+                "\\.css$": "<rootDir>/css-transform.js"
+            }"#,
+        )
+        .transform;
+
+        assert_eq!(
+            transform[r"^.+\.tsx?$"],
+            TransformEntry::WithOptions(
+                "ts-jest".into(),
+                serde_json::json!({"tsconfig": "tsconfig.test.json"})
+            )
+        );
+        assert_eq!(
+            transform[r"^.+\.jsx?$"],
+            TransformEntry::WithOptions(
+                "babel-jest".into(),
+                serde_json::json!({"presets": ["@babel/preset-env"]})
+            )
+        );
+        assert_eq!(
+            transform[r"\.css$"],
+            TransformEntry::Path("<rootDir>/css-transform.js".into())
+        );
     }
 
     #[test]
