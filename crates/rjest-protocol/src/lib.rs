@@ -1,5 +1,18 @@
 use serde::{Deserialize, Serialize};
 
+/// Version of the CLI/daemon wire protocol. Bump when request or response
+/// shapes change incompatibly.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Version handshake returned by `Request::Ping`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PongInfo {
+    /// Version of the daemon binary (`CARGO_PKG_VERSION`)
+    pub version: String,
+    /// Wire protocol version the daemon speaks
+    pub protocol: u32,
+}
+
 /// Get the socket path for daemon communication
 ///
 /// Uses UID only (not PID) so both CLI and daemon use the same path.
@@ -77,7 +90,7 @@ pub enum Response {
     WatchPoll(WatchPollResponse),
     /// Watch session stopped
     WatchStopped,
-    /// Pong response to ping
+    /// Pong response to ping from an older daemon that does not send its version
     Pong,
     /// Pong with daemon version and protocol number
     PongInfo(PongInfo),
