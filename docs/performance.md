@@ -4,32 +4,33 @@ This guide captures realistic expectations for how much faster `rjest` can be co
 
 ## Benchmark results
 
-Measured on a test suite with 2 test files containing 19 tests total (TypeScript with snapshot tests):
+Measured on the `tests/fixtures/basic-ts` suite with 3 test files containing 136 tests total (TypeScript with snapshot tests):
 
 | Metric | rjest | Jest | Speedup |
 | --- | --- | --- | --- |
-| Cold start | 1.9s | 1.4s | 0.7× |
-| Warm run | **14ms** | 1.4s | **100×** |
-| Memory (daemon + workers) | 200MB | 100MB peak | — |
+| Cold start | 9.2s | 14.2s | 1.5× |
+| Warm run | **~150ms** | 14.2s | **~95×** |
+| Memory (daemon + workers) | 212MB | 108MB peak | — |
 
-The warm run speedup is the key advantage: once the daemon and workers are warmed up, test results return in **~14 milliseconds**.
+The warm run speedup is the key advantage: once the daemon and workers are warmed up, the summary reports **~150 milliseconds**, while the detailed runs average **~100 milliseconds**. The ~95× headline uses the summary figure. The Jest baseline is a fresh `jest` process per run, not a `--watch` re-run.
 
 See [BENCHMARK.md](../BENCHMARK.md) for detailed benchmark methodology and raw results.
 
 ## Cold vs. warm runs
 
-- **Cold daemon run:** First invocation after starting the daemon must spawn workers, warm up their V8 runtimes, parse config, discover tests, and compile everything. Cold starts are ~0.5s slower than Jest due to daemon initialization overhead.
-- **Warm daemon run:** Once caches are populated and workers are hot, subsequent runs only recompile files whose content hash changed. Workers stay alive with V8 already JIT-compiled, yielding **100× speedups** (14ms vs 1.4s).
+- **Cold daemon run:** First invocation after starting the daemon must spawn workers, warm up their V8 runtimes, parse config, discover tests, and compile everything. Cold starts were 1.5× faster than Jest on this suite (9.2s vs 14.2s).
+- **Warm daemon run:** Once caches are populated and workers are hot, subsequent runs only recompile files whose content hash changed. Workers stay alive with V8 already JIT-compiled, yielding **~95× speedups** versus a fresh Jest run (~150ms vs 14.2s in the summary).
 
 ## Scenario estimates
 
-| Scenario | Jest today | `rjest` warm | Expected gain |
-| --- | --- | --- | --- |
-| **A. Small test suite (2 files, 19 tests)** | 1.4s | 14ms | **100× faster** |
-| **B. Iterating on a single test file** | 1–3s (rebootstrap, retransform) | 10–50ms (only changed files recompiled) | **30–100× faster** |
-| **C. Large suite, most files unchanged** | 30–60s each time | 1–5s (parallel execution, cached transforms) | **10–30× faster** |
+These are qualitative estimates, not backed by a benchmark; timings and speedups have not been measured for these scenarios.
 
-These numbers assume TypeScript/React applications where transform cost and Jest bootstrap dominate run time. The speedup is most dramatic for small-to-medium test suites where Jest's startup overhead is the bottleneck.
+| Scenario | Jest today | `rjest` warm |
+| --- | --- | --- |
+| **Iterating on a single test file** | Rebootstrap, retransform | Only changed files recompiled |
+| **Large suite, most files unchanged** | Full suite each time | Parallel execution, cached transforms |
+
+These estimates assume TypeScript/React applications where transform cost and Jest bootstrap dominate run time. The speedup is most dramatic for small-to-medium test suites where Jest's startup overhead is the bottleneck.
 
 ## Why repeated runs get faster
 
@@ -75,10 +76,10 @@ Test files run in parallel across the worker pool:
 
 ## Memory management
 
-The daemon trades memory for speed. Typical memory usage:
-- **Daemon process**: ~35-40MB (Rust binary + caches)
-- **Per worker**: ~40-50MB (Node + Jest runtime)
-- **Total with 4 workers**: ~200MB
+The daemon trades memory for speed. Memory usage reported in [BENCHMARK.md](../BENCHMARK.md):
+- **Daemon process**: ~17MB (Rust binary + caches)
+- **Per worker**: ~50MB (Node + Jest runtime)
+- **Total with 4 workers**: ~212MB
 
 To reduce memory usage:
 - Stop the daemon when not actively testing: `jest --daemon-stop`

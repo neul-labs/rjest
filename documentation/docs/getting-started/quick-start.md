@@ -172,7 +172,7 @@ The first run starts the daemon (~9 seconds). Subsequent runs are nearly instant
 jest  # ~9 seconds
 
 # Second run - warm
-jest  # ~100 milliseconds (95x faster!)
+jest  # ~100 milliseconds (95x faster than a fresh Jest run!)
 ```
 
 ### Stop Daemon When Done
