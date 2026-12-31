@@ -44,17 +44,7 @@ fn fallback_requested(value: Option<&str>) -> bool {
     })
 }
 
-fn daemon_coverage_warning(args: &Args) -> Option<&'static str> {
-    args.coverage.then_some(
-        "warning: --coverage is not supported by the rjest daemon yet. Rerun with --fallback-to-jest to collect coverage.",
-    )
-}
-
 fn run_tests(args: Args) -> Result<()> {
-    if let Some(warning) = daemon_coverage_warning(&args) {
-        eprintln!("{warning}");
-    }
-
     // Ensure daemon is running
     daemon::ensure_running()?;
 
@@ -234,6 +224,15 @@ mod fallback {
         if args.verbose {
             cmd.arg("--verbose");
         }
+        if args.ci {
+            cmd.arg("--ci");
+        }
+        if let Some((index, count)) = args.shard {
+            cmd.arg(format!("--shard={index}/{count}"));
+        }
+        for pattern in &args.test_path_patterns {
+            cmd.arg("--testPathPatterns").arg(pattern);
+        }
         if args.coverage {
             cmd.arg("--coverage");
         }
@@ -282,6 +281,7 @@ mod tests {
             test_results: vec![],
             snapshot_summary: None,
             bailed: false,
+            coverage_report: None,
             num_not_run_suites: 0,
         }
     }
@@ -302,13 +302,20 @@ mod tests {
     }
 
     #[test]
-    fn daemon_warns_only_when_coverage_is_requested() {
-        assert_eq!(daemon_coverage_warning(&args(&[])), None);
-        assert!(daemon_coverage_warning(&args(&["--coverage"])).is_some());
-        for mode in ["--json", "--machine", "--watch"] {
-            assert_eq!(daemon_coverage_warning(&args(&[mode])), None);
-            let warning = daemon_coverage_warning(&args(&["--coverage", mode])).unwrap();
-            assert!(warning.contains("--fallback-to-jest"));
+    fn ci_flags_reach_the_daemon() {
+        let options = args(&[
+            "--ci",
+            "--coverage",
+            "--shard=2/3",
+            "--testPathPatterns",
+            "db",
+        ]);
+        let flags = options.to_run_flags();
+        assert!(flags.ci && flags.coverage);
+        assert_eq!(flags.shard, Some((2, 3)));
+        assert_eq!(flags.test_path_patterns, ["db"]);
+        for bad in ["0/2", "3/2", "1/0", "abc"] {
+            assert!(Args::try_parse_from(["jest", "--shard", bad]).is_err());
         }
     }
 

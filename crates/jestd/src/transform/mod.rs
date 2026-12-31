@@ -6,25 +6,21 @@ use sled::Db;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use swc_common::comments::SingleThreadedComments;
-use swc_common::sync::Lrc;
-use swc_common::{FileName, Globals, Mark, SourceMap, GLOBALS};
-use swc_ecma_ast::{EsVersion, Pass, Program};
-use swc_ecma_codegen::text_writer::JsWriter;
-use swc_ecma_codegen::Emitter;
-use swc_ecma_parser::{parse_file_as_module, EsSyntax, Syntax, TsSyntax};
-use swc_ecma_transforms_base::fixer::fixer;
-use swc_ecma_transforms_base::hygiene::hygiene;
-use swc_ecma_transforms_base::resolver;
-use swc_ecma_transforms_module::common_js::{self, FeatureFlag};
-use swc_ecma_transforms_module::path::Resolver;
-use swc_ecma_transforms_typescript::strip;
-use swc_ecma_visit::{visit_mut_pass, VisitWith};
+use tracing::{info, warn};
 
 mod imports;
+mod swc;
+use imports::Import;
 pub(crate) use imports::Resolver as ImportResolver;
-use imports::{Import, Imports};
-use tracing::{info, warn};
+
+// Instrumented sources are run-specific and never enter the normal cache.
+pub(crate) fn compile_instrumented(path: &Path, source: String) -> Result<Option<String>> {
+    swc::compile(path, source).map(|(code, _)| Some(code))
+}
+
+// Bump when compiled output or cached import data changes. Unversioned
+// entries predate native JSX, decorators and CommonJS helper injection.
+const TRANSFORM_VERSION: u32 = 2;
 
 /// Size of the in-memory LRU cache for transforms
 const LRU_CACHE_SIZE: usize = 1000;
@@ -40,7 +36,8 @@ pub struct TransformResult {
     pub original_path: PathBuf,
     /// Content hash of source
     pub source_hash: String,
-    // None for plain JS until a related-test query needs its imports.
+    #[serde(default)]
+    version: u32,
     imports: Option<Vec<Import>>,
 }
 
@@ -48,7 +45,7 @@ pub struct TransformResult {
 pub struct TransformCache {
     db: Db,
     /// In-memory LRU cache for hot files
-    lru: Mutex<LruCache<String, TransformResult>>,
+    lru: Mutex<LruCache<PathBuf, TransformResult>>,
 }
 
 impl TransformCache {
@@ -78,8 +75,11 @@ impl TransformCache {
     /// Get cached transform or None if not found/stale
     #[inline]
     pub fn get(&self, path: &Path, source_hash: &str) -> Option<TransformResult> {
-        let key = path.to_string_lossy();
-        let key_str = key.as_ref();
+        let valid = |result: &TransformResult| {
+            result.version == TRANSFORM_VERSION
+                && result.original_path == path
+                && result.source_hash == source_hash
+        };
 
         // Check LRU cache first (fast path)
         {
@@ -90,22 +90,18 @@ impl TransformCache {
                     return None;
                 }
             };
-            if let Some(result) = lru.get(key_str) {
-                if result.source_hash == source_hash {
-                    crate::metrics::record_cache_hit();
+            if let Some(result) = lru.get(path) {
+                if valid(result) {
                     return Some(result.clone());
                 }
             }
         }
 
         // Check sled cache
-        let key_bytes = key_str.as_bytes();
-        match self.db.get(key_bytes) {
+        match self.db.get(path.as_os_str().as_encoded_bytes()) {
             Ok(Some(data)) => {
                 match serde_json::from_slice::<TransformResult>(&data) {
-                    Ok(result) if result.source_hash == source_hash => {
-                        crate::metrics::record_cache_hit();
-
+                    Ok(result) if valid(&result) => {
                         // Promote to LRU cache
                         let mut lru = match self.lru.lock() {
                             Ok(lru) => lru,
@@ -114,25 +110,18 @@ impl TransformCache {
                                 return Some(result);
                             }
                         };
-                        lru.put(key_str.to_string(), result.clone());
+                        lru.put(path.to_owned(), result.clone());
 
                         Some(result)
                     }
-                    Ok(_) => {
-                        crate::metrics::record_cache_miss();
-                        None
-                    }
+                    Ok(_) => None,
                     Err(e) => {
                         warn!("Failed to deserialize cached transform: {}", e);
-                        crate::metrics::record_cache_miss();
                         None
                     }
                 }
             }
-            Ok(None) => {
-                crate::metrics::record_cache_miss();
-                None
-            }
+            Ok(None) => None,
             Err(e) => {
                 warn!("Sled cache read error (treating as cache miss): {}", e);
                 None
@@ -140,36 +129,19 @@ impl TransformCache {
         }
     }
 
-    /// Store transform result in cache (non-blocking)
+    /// Store in both layers. Sled flushes to disk asynchronously.
     #[inline]
     pub fn set(&self, path: &Path, result: &TransformResult) {
-        let key = path.to_string_lossy().to_string();
-
-        // Store in LRU cache (fast, synchronous)
-        {
-            match self.lru.lock() {
-                Ok(mut lru) => {
-                    lru.put(key.clone(), result.clone());
-                }
-                Err(e) => {
-                    warn!("LRU cache lock poisoned, skipping LRU cache: {}", e);
-                    // Continue to try sled cache even if LRU fails
-                }
+        match self.lru.lock() {
+            Ok(mut lru) => {
+                lru.put(path.to_owned(), result.clone());
             }
+            Err(e) => warn!("LRU cache lock poisoned, skipping LRU cache: {}", e),
         }
-
-        // Store in sled cache using blocking I/O
-        // Note: sled operations are blocking but fast, and we don't await them
-        let db = self.db.clone();
-        let key_bytes = key.into_bytes();
-        let value = serde_json::to_vec(result).ok();
-
-        if let Some(value) = value {
-            // Direct blocking insert (sled handles this efficiently)
-            if let Err(e) = db.insert(&key_bytes, value) {
+        if let Ok(value) = serde_json::to_vec(result) {
+            if let Err(e) = self.db.insert(path.as_os_str().as_encoded_bytes(), value) {
                 warn!("Failed to persist transform to sled cache: {}", e);
             }
-            // sled handles flush asynchronously, no explicit flush needed
         }
     }
 }
@@ -177,84 +149,59 @@ impl TransformCache {
 /// Transform pipeline for compiling TypeScript/JSX
 pub struct Transformer {
     cache: TransformCache,
-    /// Shared globals for SWC transforms
-    globals: Globals,
 }
 
 impl Transformer {
     pub fn new(cache_dir: &Path) -> Result<Self> {
-        let cache = TransformCache::open(cache_dir)?;
         Ok(Self {
-            cache,
-            globals: Globals::default(),
+            cache: TransformCache::open(cache_dir)?,
         })
     }
 
-    /// Transform a source file, using cache if available
-    #[inline]
-    pub fn transform(&self, path: &Path) -> Result<TransformResult> {
-        // Read source file
+    fn load(&self, path: &Path) -> Result<(String, TransformResult)> {
         let source = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read {}", path.display()))?;
-
-        // Compute content hash (blake3 is fast)
         let source_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
+        let result = self
+            .cache
+            .get(path, &source_hash)
+            .unwrap_or_else(|| TransformResult {
+                version: TRANSFORM_VERSION,
+                original_path: path.to_path_buf(),
+                source_hash,
+                code: None,
+                source_map: None,
+                imports: None,
+            });
+        Ok((source, result))
+    }
 
-        // Check cache first
-        let cached_imports = match self.cache.get(path, &source_hash) {
-            Some(cached) if cached.code.is_some() => return Ok(cached),
-            Some(cached) => cached.imports,
-            None => None,
-        };
-
-        // Transform with native SWC using shared globals
-        let mut result = GLOBALS.set(&self.globals, || {
-            transform_with_native_swc(path, &source, &source_hash)
-        })?;
-
-        result.imports = cached_imports.or(result.imports);
-        // Cache result (non-blocking)
-        self.cache.set(path, &result);
-
+    /// Compile test files and dependencies through the same native cache.
+    pub fn transform(&self, path: &Path) -> Result<TransformResult> {
+        let (source, mut result) = self.load(path)?;
+        if result.code.is_none() {
+            // A cached import graph alone cannot satisfy an execution request.
+            crate::metrics::record_cache_miss();
+            let (code, imports) = swc::compile(path, source)?;
+            result.code = Some(code);
+            // Keep any previously resolved targets from related-test queries.
+            result.imports.get_or_insert(imports);
+            self.cache.set(path, &result);
+        } else {
+            crate::metrics::record_cache_hit();
+        }
         Ok(result)
     }
 
     /// Parse dependencies without running code generation on the entire project.
-    /// Normal JS execution still bypasses SWC, and TS/JSX transforms already
-    /// capture their imports before lowering to CommonJS.
     pub fn dependencies(&self, path: &Path, resolver: &ImportResolver) -> Result<Vec<PathBuf>> {
-        let source = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read {}", path.display()))?;
-        let source_hash = blake3::hash(source.as_bytes()).to_hex().to_string();
-        let mut result = self
-            .cache
-            .get(path, &source_hash)
-            .unwrap_or_else(|| TransformResult {
-                code: None,
-                imports: None,
-                source_map: None,
-                original_path: path.to_path_buf(),
-                source_hash,
-            });
+        let (source, mut result) = self.load(path)?;
         let mut dirty = result.imports.is_none();
         if dirty {
-            let cm = SourceMap::default();
-            let file = cm.new_source_file(Lrc::new(FileName::Real(path.into())), source);
-            let syntax = syntax_for(path.extension().and_then(|ext| ext.to_str()).unwrap_or(""));
-            let program = swc_ecma_parser::parse_file_as_program(
-                &file,
-                syntax,
-                EsVersion::Es2020,
-                None,
-                &mut vec![],
-            )
-            .map_err(|err| anyhow::anyhow!("Failed to parse {}: {:?}", path.display(), err))?;
-            let mut imports = Imports {
-                dir: path.parent().unwrap_or(Path::new("")),
-                edges: vec![],
-            };
-            program.visit_with(&mut imports);
-            result.imports = Some(imports.edges);
+            crate::metrics::record_cache_miss();
+            result.imports = Some(swc::imports(path, source)?);
+        } else {
+            crate::metrics::record_cache_hit();
         }
         let mut dependencies = Vec::new();
         for import in result.imports.iter_mut().flatten() {
@@ -277,160 +224,28 @@ impl Transformer {
     }
 }
 
-/// Transform a file using native SWC integration
-#[inline]
-fn transform_with_native_swc(
-    path: &Path,
-    source: &str,
-    source_hash: &str,
-) -> Result<TransformResult> {
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-
-    // Fast path: no transform needed for plain JS
-    if !matches!(extension, "ts" | "tsx" | "jsx" | "mts" | "cts") {
-        return Ok(TransformResult {
-            code: Some(source.to_string()),
-            imports: None,
-            source_map: None,
-            original_path: path.to_path_buf(),
-            source_hash: source_hash.to_string(),
-        });
-    }
-
-    // Transform TypeScript/JSX
-    let (code, imports) = transform_typescript(path, source, extension)?;
-
-    Ok(TransformResult {
-        code: Some(code),
-        imports: Some(imports),
-        source_map: None,
-        original_path: path.to_path_buf(),
-        source_hash: source_hash.to_string(),
-    })
-}
-
-fn syntax_for(extension: &str) -> Syntax {
-    match extension {
-        "ts" | "mts" | "cts" => Syntax::Typescript(TsSyntax {
-            tsx: false,
-            decorators: true,
-            dts: false,
-            no_early_errors: true,
-            ..Default::default()
-        }),
-        "tsx" => Syntax::Typescript(TsSyntax {
-            tsx: true,
-            decorators: true,
-            dts: false,
-            no_early_errors: true,
-            ..Default::default()
-        }),
-        "jsx" => Syntax::Es(EsSyntax {
-            jsx: true,
-            decorators: true,
-            decorators_before_export: true,
-            ..Default::default()
-        }),
-        _ => Syntax::Es(EsSyntax {
-            jsx: true,
-            allow_return_outside_function: true,
-            ..Default::default()
-        }),
-    }
-}
-
-/// Transform TypeScript/TSX/JSX to JavaScript using native SWC
-fn transform_typescript(
-    path: &Path,
-    source: &str,
-    extension: &str,
-) -> Result<(String, Vec<Import>)> {
-    let cm: Lrc<SourceMap> = Default::default();
-    let comments = SingleThreadedComments::default();
-
-    let fm = cm.new_source_file(
-        Lrc::new(FileName::Real(path.to_path_buf())),
-        source.to_string(),
-    );
-
-    let syntax = syntax_for(extension);
-    // Parse the file
-    let mut errors = vec![];
-    let module = parse_file_as_module(&fm, syntax, EsVersion::Es2020, Some(&comments), &mut errors)
-        .map_err(|e| anyhow::anyhow!("Parse error: {:?}", e))?;
-
-    if !errors.is_empty() {
-        warn!("Parse warnings for {}: {:?}", path.display(), errors);
-    }
-
-    let mut imports = Imports {
-        dir: path.parent().unwrap_or(Path::new("")),
-        edges: vec![],
-    };
-    module.visit_with(&mut imports);
-
-    // Apply transforms using Program
-    let unresolved_mark = Mark::new();
-    let top_level_mark = Mark::new();
-
-    // Convert Module to Program for Pass processing
-    let mut program = Program::Module(module);
-
-    // Apply resolver
-    visit_mut_pass(resolver(unresolved_mark, top_level_mark, true)).process(&mut program);
-
-    // Strip TypeScript types (only for TS files)
-    if matches!(extension, "ts" | "tsx" | "mts" | "cts") {
-        strip(unresolved_mark, top_level_mark).process(&mut program);
-    }
-
-    // Convert ES modules to CommonJS
-    let cjs_config = common_js::Config {
-        strict_mode: false,
-        ..Default::default()
-    };
-    common_js::common_js(
-        Resolver::Default,
-        unresolved_mark,
-        cjs_config,
-        FeatureFlag::default(),
-    )
-    .process(&mut program);
-
-    // Apply hygiene and fixer
-    visit_mut_pass(hygiene()).process(&mut program);
-    visit_mut_pass(fixer(Some(&comments))).process(&mut program);
-
-    // Extract module back from program
-    let module = match program {
-        Program::Module(m) => m,
-        _ => unreachable!("Expected module"),
-    };
-
-    // Generate output code with pre-allocated buffer
-    let mut buf = Vec::with_capacity(source.len() * 2);
-    {
-        let mut emitter = Emitter {
-            cfg: swc_ecma_codegen::Config::default().with_minify(false),
-            cm: cm.clone(),
-            comments: Some(&comments),
-            wr: JsWriter::new(cm.clone(), "\n", &mut buf, None),
-        };
-
-        emitter
-            .emit_module(&module)
-            .context("Failed to emit module")?;
-    }
-
-    Ok((
-        String::from_utf8(buf).context("Invalid UTF-8 in generated code")?,
-        imports.edges,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn compile(file: &str, source: &str) -> String {
+        let (code, _) = swc::compile(Path::new(file), source.to_owned()).unwrap();
+        // The worker runs a CommonJS wrapper. Reject leftover TS, JSX and ESM.
+        let cm = swc_common::SourceMap::default();
+        let output = cm.new_source_file(swc_common::FileName::Anon.into(), code.clone());
+        let mut errors = vec![];
+        swc_ecma_parser::parse_file_as_script(
+            &output,
+            Default::default(),
+            swc_ecma_ast::EsVersion::Es2022,
+            None,
+            &mut errors,
+        )
+        .unwrap_or_else(|err| panic!("{err:?}\n{code}"));
+        assert!(errors.is_empty(), "{errors:?}\n{code}");
+        code
+    }
 
     #[test]
     fn test_transform_typescript() {
@@ -441,12 +256,7 @@ function foo(a: number, b: string): void {
     console.log(a, b);
 }
 "#;
-        let result = GLOBALS.set(&Globals::default(), || {
-            transform_typescript(Path::new("test.ts"), source, "ts")
-        });
-
-        assert!(result.is_ok());
-        let (code, _) = result.unwrap();
+        let code = compile("test.ts", source);
         assert!(!code.contains(": number"));
         assert!(!code.contains(": string"));
         assert!(!code.contains(": void"));
@@ -464,13 +274,183 @@ const Component = (props: Props) => {
     return <div>Hello {props.name}</div>;
 };
 "#;
-        let result = GLOBALS.set(&Globals::default(), || {
-            transform_typescript(Path::new("test.tsx"), source, "tsx")
-        });
-
-        assert!(result.is_ok());
-        let (code, _) = result.unwrap();
+        let code = compile("test.tsx", source);
         assert!(!code.contains("interface Props"));
         assert!(!code.contains(": Props"));
+        assert!(code.contains("react/jsx-runtime"));
+        assert!(!code.contains("<div>"));
+    }
+
+    #[test]
+    fn legacy_decorators_keep_runtime_constructor_imports_and_param_metadata() {
+        let code = compile(
+            "service.ts",
+            r#"
+            import { Logger } from "./logger";
+            @Injectable()
+            export class Service {
+                constructor(private logger: Logger, @Inject("port") port: number) {}
+                @Get() read(@Param() id: string): Promise<string> {
+                    return Promise.resolve(id);
+                }
+            }
+        "#,
+        );
+        for expected in [
+            "function _ts_decorate",
+            "function _ts_metadata",
+            "function _ts_param",
+            "design:paramtypes",
+            "design:returntype",
+            "Reflect.metadata",
+            "require(\"./logger\")",
+            ".Logger",
+            "Number",
+            "String",
+            "Promise",
+            "this.logger = logger",
+        ] {
+            assert!(code.contains(expected), "missing {expected}\n{code}");
+        }
+        assert!(!code.contains("@swc/helpers"));
+    }
+
+    #[test]
+    fn hoists_mocks_before_commonjs_loads_and_inlines_interop() {
+        let code = compile(
+            "example.spec.ts",
+            r#"
+            import value from "./value";
+            import * as other from "./other";
+            jest.mock("./value", () => 42);
+            jest.doMock("./later", () => 43);
+            console.log(value, other);
+        "#,
+        );
+        let load = code.find("require(\"./value\")").unwrap();
+        assert!(code.find("jest.mock(").unwrap() < load, "{code}");
+        assert!(code.find("jest.doMock(").unwrap() > load, "{code}");
+        assert!(code.contains("function _interop_require_default"), "{code}");
+        assert!(
+            code.contains("function _interop_require_wildcard"),
+            "{code}"
+        );
+        assert!(!code.contains("@swc/helpers"));
+    }
+
+    #[test]
+    fn imported_jest_alias_hoists_without_rewriting_shadowed_bindings() {
+        let code = compile(
+            "example.spec.ts",
+            r#"
+            import { jest as api, expect } from "@jest/globals";
+            import value from "./value";
+            api.mock("./value", () => 42);
+            expect(value).toBe(42);
+            function call(api: any) { return api.fn(); }
+        "#,
+        );
+        assert!(
+            code.find("jest.mock(").unwrap() < code.find("require(").unwrap(),
+            "{code}"
+        );
+        assert!(code.contains(".expect"), "{code}");
+        assert!(code.contains("api.fn()"), "{code}");
+    }
+
+    #[test]
+    fn legacy_class_fields_keep_initializer_order_and_omit_declarations() {
+        let code = compile(
+            "model.ts",
+            r#"
+            class Model {
+                @Field() optional?: string;
+                initial = this.value;
+                constructor(private value: number) {}
+            }
+        "#,
+        );
+        assert!(!code.contains("optional;"), "{code}");
+        assert!(code.contains("design:type"), "{code}");
+        assert!(
+            code.find("this.value = value").unwrap()
+                < code.find("this.initial = this.value").unwrap(),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn javascript_dependencies_support_jsx_modules_and_script_imports() {
+        for extension in ["js", "jsx", "mjs"] {
+            let code = compile(
+                &format!("widget.{extension}"),
+                r#"import Link from "./link"; export default () => <Link />;"#,
+            );
+            assert!(code.contains("react/jsx-runtime"), "{code}");
+            assert!(code.contains("require(\"./link\")"), "{code}");
+        }
+        let code = compile("lazy.cjs", r#"this.load = () => import("./lazy");"#);
+        assert!(code.contains("this.load"), "{code}");
+        assert!(code.contains("require(\"./lazy\")"), "{code}");
+        assert!(!code.contains("import("));
+    }
+
+    #[test]
+    fn only_generated_export_getters_are_configurable_for_spies() {
+        for exports in [
+            "export function a() {}",
+            "export const a = 1, b = 2;",
+            "export * from './api';",
+        ] {
+            let code = compile(
+                "api.ts",
+                &format!(
+                    r#"
+                {exports}
+                Object.defineProperty(exports, "permanent", {{ get: () => 1 }});
+            "#
+                ),
+            );
+            assert_eq!(code.matches("configurable: true").count(), 1, "{code}");
+        }
+    }
+
+    #[test]
+    fn transform_many_isolates_helpers_and_returns_parse_errors_with_location() {
+        let temp = tempfile::tempdir().unwrap();
+        let transformer = Transformer::new(temp.path()).unwrap();
+        let paths = ["a.ts", "b.ts", "broken.ts"].map(|name| temp.path().join(name));
+        fs::write(&paths[0], "import x from 'x'; export default x;").unwrap();
+        fs::write(&paths[1], "const b: string = 'b';").unwrap();
+        fs::write(&paths[2], "\nconst invalid = ;").unwrap();
+        let results = transformer.transform_many(&paths);
+        let code = |i: usize| results[i].as_ref().unwrap().code.as_deref().unwrap();
+        assert!(code(0).contains("_interop_require_default"));
+        assert!(!code(1).contains("_interop_require_default"));
+        let error = results[2].as_ref().unwrap_err().to_string();
+        assert!(error.contains("broken.ts:2:"), "{error}");
+    }
+
+    #[test]
+    fn cached_code_survives_lru_eviction_but_not_source_or_compiler_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let transformer = Transformer::new(temp.path()).unwrap();
+        let file = temp.path().join("value.ts");
+        fs::write(&file, "export const value: number = 1;").unwrap();
+        let first = transformer.transform(&file).unwrap();
+        transformer.cache.lru.lock().unwrap().clear();
+        let persisted = transformer.cache.get(&file, &first.source_hash).unwrap();
+        assert_eq!(persisted.code, first.code);
+
+        let mut stale = first.clone();
+        stale.version = 0;
+        stale.code = Some("old output".into());
+        transformer.cache.set(&file, &stale);
+        assert_eq!(transformer.transform(&file).unwrap().code, first.code);
+
+        fs::write(&file, "export const value: number = 2;").unwrap();
+        let edited = transformer.transform(&file).unwrap();
+        assert_ne!(edited.source_hash, first.source_hash);
+        assert_ne!(edited.code, first.code);
     }
 }

@@ -1,12 +1,11 @@
 use anyhow::{Context, Result};
 use nng::{Protocol, Socket};
 use rjest_protocol::{
-    ipc_address, socket_path, CacheStats as ProtoCacheStats, ErrorCode, ErrorResponse,
-    HealthResponse, Request, Response, RunFlags, RunRequest, RunResponse, StatusResponse,
-    TestError as ProtoTestError, TestFileResult as ProtoTestFileResult,
-    TestResult as ProtoTestResult, TestStatus, WatchPollRequest, WatchPollResponse,
-    WatchStartRequest, WatchStartedResponse, WatchStopRequest, WorkerHealth, WorkerState,
-    WorkerStats as ProtoWorkerStats,
+    ipc_address, CacheStats as ProtoCacheStats, ErrorCode, ErrorResponse, HealthResponse, Request,
+    Response, RunFlags, RunRequest, RunResponse, StatusResponse, TestError as ProtoTestError,
+    TestFileResult as ProtoTestFileResult, TestResult as ProtoTestResult, TestStatus,
+    WatchPollRequest, WatchPollResponse, WatchStartRequest, WatchStartedResponse, WatchStopRequest,
+    WorkerHealth, WorkerState, WorkerStats as ProtoWorkerStats,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,7 +45,6 @@ fn serialize_response(response: &Response) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WatchSessionState {
     WaitingForChanges,
-    ChangesDetected,
     RunningTests,
     Stopped,
 }
@@ -57,7 +55,7 @@ struct WatchSession {
     patterns: Vec<String>,
     flags: RunFlags,
     watcher: FileWatcher,
-    all_test_files: Vec<PathBuf>,
+    report_dir: PathBuf,
     state: WatchSessionState,
 }
 
@@ -70,6 +68,26 @@ enum DaemonLifecycle {
     Stopped,
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct ConfigKey {
+    root: PathBuf,
+    selected: Option<String>,
+    ci: bool,
+}
+
+struct CachedConfig {
+    config: Arc<JestConfig>,
+    inputs: Vec<Option<blake3::Hash>>,
+}
+
+fn config_inputs(config: &JestConfig) -> Vec<Option<blake3::Hash>> {
+    config
+        .config_files
+        .iter()
+        .map(|p| std::fs::read(p).ok().map(|bytes| blake3::hash(&bytes)))
+        .collect()
+}
+
 /// Daemon state shared across requests
 ///
 /// Uses Relaxed atomic ordering for `total_tests_run` because:
@@ -80,10 +98,10 @@ struct DaemonState {
     lifecycle: Mutex<DaemonLifecycle>,
     /// Total tests run counter - Relaxed ordering is fine for metrics (eventual consistency)
     total_tests_run: AtomicU64,
-    /// Cached configs per project root (Arc to avoid cloning on cache hits)
-    configs: Mutex<HashMap<PathBuf, Arc<JestConfig>>>,
+    configs: Mutex<HashMap<ConfigKey, CachedConfig>>,
     /// Transform cache directory
     cache_dir: PathBuf,
+    transformer: Mutex<Option<Arc<Transformer>>>,
     /// Active watch sessions
     watch_sessions: Mutex<HashMap<String, WatchSession>>,
     /// Shared worker pool
@@ -94,7 +112,9 @@ struct DaemonState {
 
 impl DaemonState {
     fn new() -> Self {
-        let cache_dir = dirs::cache_dir()
+        let cache_dir = std::env::var_os("RJEST_CACHE_DIR")
+            .map(PathBuf::from)
+            .or_else(dirs::cache_dir)
             .unwrap_or_else(|| PathBuf::from("/tmp"))
             .join("rjest");
 
@@ -104,6 +124,7 @@ impl DaemonState {
             total_tests_run: AtomicU64::new(0),
             configs: Mutex::new(HashMap::new()),
             cache_dir,
+            transformer: Mutex::new(None),
             watch_sessions: Mutex::new(HashMap::new()),
             worker_pool: Mutex::new(None),
             worker_script: Mutex::new(None),
@@ -117,7 +138,10 @@ impl DaemonState {
             .lock()
             .map_err(|e| anyhow::anyhow!("Worker pool lock poisoned: {}", e))?;
 
-        if pool.is_none() {
+        if pool
+            .as_ref()
+            .is_none_or(|p| p.max_workers() < WorkerPool::limit(max_workers))
+        {
             // Get or cache worker script path
             let worker_script = {
                 let mut script = self
@@ -184,6 +208,7 @@ impl DaemonState {
         transforms: &[crate::transform::TransformResult],
         config: &WorkerConfig,
         bail: u32,
+        transformer: &Transformer,
     ) -> Vec<Option<Result<crate::worker::TestFileResult>>> {
         let mut pool = match self.worker_pool.lock() {
             Ok(pool) => pool,
@@ -196,89 +221,46 @@ impl DaemonState {
         };
 
         if let Some(ref mut p) = *pool {
-            p.run_tests(transforms, config, bail)
+            p.run_tests(transforms, config, bail, transformer)
         } else {
             vec![Some(Err(anyhow::anyhow!("No worker pool available")))]
         }
     }
 
-    fn get_or_load_config(&self, project_root: &Path) -> Result<Arc<JestConfig>> {
-        let mut configs = self
-            .configs
-            .lock()
-            .map_err(|e| anyhow::anyhow!("Configs lock poisoned: {}", e))?;
-
-        if let Some(config) = configs.get(project_root) {
-            return Ok(config.clone());
-        }
-
-        let config = JestConfig::load(project_root)?;
-        let arc_config = Arc::new(config);
-        configs.insert(project_root.to_path_buf(), arc_config.clone());
-        Ok(arc_config)
-    }
-
-    /// Async version that loads config without blocking the runtime
-    async fn get_or_load_config_async(&self, project_root: &Path) -> Result<Arc<JestConfig>> {
-        // First, try to get from cache without holding lock during async operations
-        let needs_load = {
-            let configs = self
-                .configs
-                .lock()
-                .map_err(|e| anyhow::anyhow!("Configs lock poisoned: {}", e))?;
-            !configs.contains_key(project_root)
+    async fn get_or_load_config_async(
+        &self,
+        root: &Path,
+        flags: &RunFlags,
+    ) -> Result<Arc<JestConfig>> {
+        let key = ConfigKey {
+            root: root.into(),
+            selected: flags.config_path.clone(),
+            ci: flags.ci,
         };
-
-        if !needs_load {
-            let configs = self
+        {
+            let cache = self
                 .configs
                 .lock()
-                .map_err(|e| anyhow::anyhow!("Configs lock poisoned: {}", e))?;
-            if let Some(config) = configs.get(project_root) {
-                return Ok(config.clone());
-            }
-        }
-
-        // Load config (this will be async)
-        let config = JestConfig::load_async(project_root).await?;
-        let arc_config = Arc::new(config);
-
-        // Store in cache
-        let mut configs = self
-            .configs
-            .lock()
-            .map_err(|e| anyhow::anyhow!("Configs lock poisoned: {}", e))?;
-        configs.insert(project_root.to_path_buf(), arc_config.clone());
-        Ok(arc_config)
-    }
-}
-
-/// Clean up any stale rjest sockets from previous runs
-fn cleanup_stale_sockets() {
-    let pattern = if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-        std::path::PathBuf::from(runtime_dir)
-    } else {
-        std::path::PathBuf::from("/tmp")
-    };
-
-    // Only scan /tmp for rjest sockets (not XDG_RUNTIME_DIR which is user-specific)
-    if pattern.as_os_str() == "/tmp" {
-        if let Ok(entries) = std::fs::read_dir("/tmp") {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str() {
-                    if name.starts_with("rjest-") && name.ends_with(".sock") {
-                        // Remove stale socket files
-                        if let Err(e) = std::fs::remove_file(entry.path()) {
-                            debug!(
-                                "Failed to remove stale socket {}: {}",
-                                entry.path().display(),
-                                e
-                            );
-                        }
-                    }
+                .map_err(|_| anyhow::anyhow!("Config cache poisoned"))?;
+            if let Some(entry) = cache.get(&key) {
+                if config_inputs(&entry.config) == entry.inputs {
+                    return Ok(entry.config.clone());
                 }
             }
         }
+        let config = Arc::new(JestConfig::load_async(root, key.selected.as_deref(), key.ci).await?);
+        let inputs = config_inputs(&config);
+        self.configs
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Config cache poisoned"))?
+            .insert(
+                key,
+                CachedConfig {
+                    config: config.clone(),
+                    inputs,
+                },
+            );
+        Ok(config)
     }
 }
 
@@ -286,16 +268,8 @@ fn cleanup_stale_sockets() {
 pub async fn run() -> Result<()> {
     let state = Arc::new(DaemonState::new());
 
-    // Clean up any stale sockets from previous runs
-    cleanup_stale_sockets();
-
-    // Clean up any stale socket at the expected path
-    let sock_path = socket_path();
-    if sock_path.exists() {
-        std::fs::remove_file(&sock_path).ok();
-    }
-
-    // Create reply socket
+    // NNG handles stale IPC endpoints at bind time. Never unlink another
+    // job's socket or a live daemon listening on this address.
     let socket = Socket::new(Protocol::Rep0).context("Failed to create nng socket")?;
 
     let addr = ipc_address();
@@ -361,14 +335,14 @@ pub async fn run() -> Result<()> {
                 let state_clone = Arc::clone(&state);
                 let socket = socket.clone();
 
-                // Spawn async task for request handling (avoids blocking on Node.js calls)
-                tokio::spawn(async move {
+                // One REP socket must finish its reply before receiving another request.
+                {
                     let response = handle_request(&msg, &state_clone).await;
                     let response_bytes = serialize_response(&response);
                     if let Err((_, e)) = socket.send(&response_bytes) {
                         error!("Failed to send response: {}", e);
                     }
-                });
+                }
             }
             Err(e) => {
                 let lifecycle = match state.lifecycle.lock() {
@@ -606,6 +580,11 @@ fn create_worker_config(
 ) -> WorkerConfig {
     WorkerConfig {
         root_dir: config.root_dir.clone(),
+        ci: false,
+        worker_limit: 1,
+        coverage_dir: None,
+        module_name_mapper: config.module_name_mapper.clone(),
+        transform: config.transform.clone(),
         setup_files: config.setup_files.clone(),
         setup_files_after_env: config.setup_files_after_env.clone(),
         test_timeout: config.test_timeout,
@@ -652,11 +631,21 @@ async fn execute_tests(request: &RunRequest, state: &Arc<DaemonState>) -> Result
     info!("Executing tests for {}", project_root.display());
 
     // Load configuration (async to avoid blocking the runtime)
-    let config = state.get_or_load_config_async(&project_root).await?;
+    let config = state
+        .get_or_load_config_async(&project_root, &request.flags)
+        .await?;
 
     // Check for multi-project configuration (Arc derefs to JestConfig automatically)
     if let Some(ref projects) = config.projects {
         if !projects.is_empty() {
+            anyhow::ensure!(
+                !request.flags.coverage && !config.collect_coverage,
+                "Coverage requires one project per invocation"
+            );
+            anyhow::ensure!(
+                request.flags.shard.is_none(),
+                "Sharding requires one project per invocation"
+            );
             let bail = effective_bail(request.flags.bail, config.bail);
             return execute_multi_project_tests(request, state, &project_root, projects, bail)
                 .await;
@@ -672,27 +661,22 @@ async fn start_watch_session(
     request: &WatchStartRequest,
     state: &Arc<DaemonState>,
 ) -> Result<WatchStartedResponse> {
-    let project_root = PathBuf::from(&request.project_root);
+    let project_root = validate_project_root(&request.project_root)?;
     info!("Starting watch session for {}", project_root.display());
 
     // Load configuration
-    let config = state.get_or_load_config(&project_root)?;
+    let config = state
+        .get_or_load_config_async(&project_root, &request.flags)
+        .await?;
 
-    // Discover all test files
-    let discovery = TestDiscovery::new((*config).clone());
-    let all_test_files = discovery.find_tests_matching(&request.patterns)?;
-
-    // Create file watcher
     let mut watcher = FileWatcher::new()?;
-
-    // Watch all roots
+    watcher.watch(&project_root)?;
     for root in &config.roots {
-        if root.exists() {
+        if root.exists() && !root.canonicalize()?.starts_with(&project_root) {
             watcher.watch(root)?;
         }
     }
-    // Also watch the project root
-    watcher.watch(&project_root)?;
+    let report_dir = config.coverage_directory.clone();
 
     // Run initial tests
     let run_request = RunRequest {
@@ -711,7 +695,7 @@ async fn start_watch_session(
         patterns: request.patterns.clone(),
         flags: request.flags.clone(),
         watcher,
-        all_test_files,
+        report_dir,
         state: WatchSessionState::WaitingForChanges,
     };
 
@@ -737,7 +721,7 @@ async fn poll_watch_session(
     let timeout = Duration::from_millis(request.timeout_ms);
 
     // Lock the session, validate state, and wait for changes atomically
-    let (project_root, patterns, flags, all_test_files, changed_files) = {
+    let (project_root, patterns, flags, changed_files) = {
         let mut sessions = state
             .watch_sessions
             .lock()
@@ -775,14 +759,16 @@ async fn poll_watch_session(
         let project_root = session.project_root.clone();
         let patterns = session.patterns.clone();
         let flags = session.flags.clone();
-        let all_test_files = session.all_test_files.clone();
-        let changed_files = session.watcher.wait_for_changes(timeout);
-
+        let mut changed_files = session.watcher.wait_for_changes(timeout);
+        let report_dir = session
+            .report_dir
+            .canonicalize()
+            .unwrap_or_else(|_| session.report_dir.clone());
+        changed_files.retain(|p| !p.starts_with(&report_dir));
         if !changed_files.is_empty() {
-            session.state = WatchSessionState::ChangesDetected;
+            session.state = WatchSessionState::RunningTests;
         }
-
-        (project_root, patterns, flags, all_test_files, changed_files)
+        (project_root, patterns, flags, changed_files)
     };
 
     if changed_files.is_empty() {
@@ -795,90 +781,71 @@ async fn poll_watch_session(
 
     info!("Detected {} changed files", changed_files.len());
 
-    // Find affected tests
-    let affected_tests = crate::watch::get_affected_tests(&changed_files, &all_test_files);
-
-    let changed_file_strings: Vec<String> = changed_files
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
-
-    if affected_tests.is_empty() {
-        // Update the session's all_test_files (in case new test files were added)
-        let config = state.get_or_load_config(&project_root)?;
-        let discovery = TestDiscovery::new((*config).clone());
-        if let Ok(new_test_files) = discovery.find_tests_matching(&patterns) {
-            let mut sessions = state
-                .watch_sessions
-                .lock()
-                .map_err(|e| anyhow::anyhow!("Watch sessions lock poisoned: {}", e))?;
-            if let Some(session) = sessions.get_mut(&request.session_id) {
-                session.all_test_files = new_test_files;
-                session.state = WatchSessionState::WaitingForChanges;
-            }
-        }
-
-        return Ok(WatchPollResponse {
-            has_changes: true,
-            run_result: None,
-            changed_files: changed_file_strings,
-        });
-    }
-
-    info!("Running {} affected tests", affected_tests.len());
-
-    // Update the session's all_test_files (in case new test files were added)
-    let config = state.get_or_load_config(&project_root)?;
-    let discovery = TestDiscovery::new((*config).clone());
-    let new_test_files = discovery.find_tests_matching(&patterns).ok();
-    let test_patterns: Vec<String> = affected_tests
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
-
-    // Transition to RunningTests before executing
-    {
-        let mut sessions = state
-            .watch_sessions
-            .lock()
-            .map_err(|e| anyhow::anyhow!("Watch sessions lock poisoned: {}", e))?;
-        if let Some(session) = sessions.get_mut(&request.session_id) {
-            session.state = WatchSessionState::RunningTests;
-        }
-    }
-
-    let run_request = RunRequest {
-        project_root: project_root.to_string_lossy().to_string(),
-        patterns: test_patterns,
+    // Never use paths from the filesystem as globs. For source edits rerun
+    // the original selection, including dependents in unrelated directories.
+    let mut run = RunRequest {
+        project_root: project_root.to_string_lossy().into_owned(),
+        patterns,
         flags,
     };
-
-    let run_result = execute_tests(&run_request, state).await?;
-
-    // Update session with new test files and transition back to WaitingForChanges
-    if let Some(files) = new_test_files {
-        let mut sessions = state
-            .watch_sessions
-            .lock()
-            .map_err(|e| anyhow::anyhow!("Watch sessions lock poisoned: {}", e))?;
-        if let Some(session) = sessions.get_mut(&request.session_id) {
-            session.all_test_files = files;
-            session.state = WatchSessionState::WaitingForChanges;
+    let result = async {
+        let config = state
+            .get_or_load_config_async(&project_root, &run.flags)
+            .await?;
+        if !run.flags.watch_all
+            && !run.flags.run_tests_by_path
+            && !run.flags.only_changed
+            && run.flags.find_related_tests.is_empty()
+            && run.flags.shard.is_none()
+            && !run.flags.coverage
+            && !config.collect_coverage
+            && config.projects.is_none()
+        {
+            let discovery = TestDiscovery::new((*config).clone());
+            let selected = discovery.find_tests_matching(&run.patterns)?;
+            let changed: std::collections::HashSet<_> = changed_files
+                .iter()
+                .filter_map(|p| p.canonicalize().ok())
+                .collect();
+            let edited: Vec<_> = selected
+                .iter()
+                .filter(|p| p.canonicalize().is_ok_and(|f| changed.contains(&f)))
+                .collect();
+            if !edited.is_empty() && edited.len() == changed_files.len() {
+                run.patterns = edited
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                run.flags.run_tests_by_path = true;
+            }
         }
-    } else {
-        let mut sessions = state
-            .watch_sessions
-            .lock()
-            .map_err(|e| anyhow::anyhow!("Watch sessions lock poisoned: {}", e))?;
-        if let Some(session) = sessions.get_mut(&request.session_id) {
+        execute_tests(&run, state)
+            .await
+            .map(|response| (response, config.coverage_directory.clone()))
+    }
+    .await;
+    // A bad edit must not leave the session stuck in RunningTests.
+    let mut sessions = state
+        .watch_sessions
+        .lock()
+        .map_err(|e| anyhow::anyhow!("Watch sessions lock poisoned: {}", e))?;
+    if let Some(session) = sessions.get_mut(&request.session_id) {
+        if session.state == WatchSessionState::Stopped {
+            sessions.remove(&request.session_id);
+        } else {
             session.state = WatchSessionState::WaitingForChanges;
+            if let Ok((_, dir)) = &result {
+                session.report_dir.clone_from(dir);
+            }
         }
     }
-
     Ok(WatchPollResponse {
         has_changes: true,
-        run_result: Some(run_result),
-        changed_files: changed_file_strings,
+        run_result: Some(result?.0),
+        changed_files: changed_files
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
     })
 }
 
@@ -988,6 +955,7 @@ async fn execute_multi_project_tests(
         // Create a request for this specific project, passing on what is left of
         // the bail budget so failures in earlier projects count
         let mut flags = request.flags.clone();
+        flags.config_path = None;
         flags.bail = Some(if bail > 0 {
             bail - total_failed_suites
         } else {
@@ -1002,6 +970,10 @@ async fn execute_multi_project_tests(
         // Execute tests for this project
         match execute_single_project_tests(&project_request, state, root_dir).await {
             Ok(result) => {
+                anyhow::ensure!(
+                    result.coverage_report.is_none(),
+                    "Coverage requires one project per invocation"
+                );
                 total_passed_suites += result.num_passed_suites;
                 total_failed_suites += result.num_failed_suites;
                 total_passed_tests += result.num_passed_tests;
@@ -1071,8 +1043,29 @@ async fn execute_multi_project_tests(
         test_results: all_test_results,
         snapshot_summary,
         bailed,
+        coverage_report: None,
         num_not_run_suites: total_not_run_suites,
     })
+}
+
+// Divide a stable, project-relative ordering evenly across CI jobs.
+fn shard_files(files: &mut Vec<PathBuf>, root: &Path, index: usize, count: usize) -> Result<()> {
+    anyhow::ensure!(index > 0 && index <= count, "Invalid shard index/count");
+    files.sort_by_cached_key(|file| {
+        let key = file
+            .strip_prefix(root)
+            .unwrap_or(file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        *blake3::hash(key.as_bytes()).as_bytes()
+    });
+    let mut position = 0;
+    files.retain(|_| {
+        let keep = position % count == index - 1;
+        position += 1;
+        keep
+    });
+    Ok(())
 }
 
 /// Execute tests for a single project (extracted from execute_tests)
@@ -1087,12 +1080,23 @@ async fn execute_single_project_tests(
     let project_root = validate_project_root(&request.project_root)?;
 
     // Load configuration for this project (async to avoid blocking)
-    let config = state.get_or_load_config_async(&project_root).await?;
+    let config = state
+        .get_or_load_config_async(&project_root, &request.flags)
+        .await?;
 
     // Discover test files
     let discovery = TestDiscovery::new((*config).clone());
-    let transformer = Transformer::new(&state.cache_dir)?;
-    let test_files = if !request.flags.find_related_tests.is_empty() {
+    let transformer = {
+        let mut current = state
+            .transformer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Transformer lock poisoned"))?;
+        if current.is_none() {
+            *current = Some(Arc::new(Transformer::new(&state.cache_dir)?));
+        }
+        Arc::clone(current.as_ref().unwrap())
+    };
+    let mut test_files = if !request.flags.find_related_tests.is_empty() {
         let related: Vec<PathBuf> = request
             .flags
             .find_related_tests
@@ -1103,10 +1107,28 @@ async fn execute_single_project_tests(
     } else if request.flags.only_changed {
         let changed = crate::git::get_changed_files(invocation_root)?;
         discovery.find_related_tests(invocation_root, &changed, &request.patterns, &transformer)?
+    } else if request.flags.run_tests_by_path {
+        let paths = request
+            .patterns
+            .iter()
+            .map(|path| invocation_root.join(path).to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        discovery.find_tests_by_path(&paths)?
     } else {
         discovery.find_tests_matching(&request.patterns)?
     };
 
+    if !request.flags.test_path_patterns.is_empty() {
+        let included = regex::RegexSet::new(&request.flags.test_path_patterns)?;
+        test_files.retain(|file| included.is_match(&file.to_string_lossy().replace('\\', "/")));
+    }
+    if !request.flags.test_path_ignore_patterns.is_empty() {
+        let ignored = regex::RegexSet::new(&request.flags.test_path_ignore_patterns)?;
+        test_files.retain(|file| !ignored.is_match(&file.to_string_lossy()));
+    }
+    if let Some((index, count)) = request.flags.shard {
+        shard_files(&mut test_files, &config.root_dir, index, count)?;
+    }
     if test_files.is_empty() {
         return Ok(RunResponse {
             success: no_tests_is_success(&request.flags),
@@ -1120,6 +1142,7 @@ async fn execute_single_project_tests(
             test_results: vec![],
             snapshot_summary: None,
             bailed: false,
+            coverage_report: None,
             num_not_run_suites: 0,
         });
     }
@@ -1128,7 +1151,7 @@ async fn execute_single_project_tests(
     let (transforms, transform_errors) = transform_test_files(&transformer, &test_files);
 
     // Create worker config using helper
-    let worker_config = create_worker_config(
+    let mut worker_config = create_worker_config(
         &config,
         request.flags.update_snapshots,
         request.flags.test_name_pattern.clone(),
@@ -1140,6 +1163,23 @@ async fn execute_single_project_tests(
         request.flags.max_workers,
         config.max_workers_count(),
     );
+    worker_config.worker_limit = max_workers;
+    worker_config.ci = request.flags.ci;
+    let coverage = if request.flags.coverage || config.collect_coverage {
+        anyhow::ensure!(
+            find_worker_script()?.ends_with("native-worker.cjs"),
+            "Coverage requires RJEST_NATIVE_WORKER=1 on the daemon"
+        );
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("config.json"),
+            serde_json::to_vec(&*config)?,
+        )?;
+        worker_config.coverage_dir = Some(dir.path().into());
+        Some(dir)
+    } else {
+        None
+    };
     state.ensure_pool(max_workers)?;
 
     // Files that failed to transform count as failed suites towards bail
@@ -1155,17 +1195,21 @@ async fn execute_single_project_tests(
         } else {
             0
         };
-        state.run_tests_with_pool(&transforms, &worker_config, remaining_bail)
+        state.run_tests_with_pool(&transforms, &worker_config, remaining_bail, &transformer)
     };
 
     // Aggregate results using shared helper
     let mut aggregated = AggregatedResults::new();
 
-    for result in results {
+    for (transform, result) in transforms.iter().zip(results) {
         match result {
             Some(Ok(file_result)) => aggregated.add_file_result(file_result),
             Some(Err(e)) => {
-                aggregated.num_failed_suites += 1;
+                aggregated.add_suite_error(
+                    transform.original_path.clone(),
+                    "worker",
+                    e.to_string(),
+                );
                 warn!("Test file failed: {}", e);
             }
             None => aggregated.num_not_run_suites += 1,
@@ -1195,8 +1239,27 @@ async fn execute_single_project_tests(
 
     let snapshot_summary = aggregated.build_snapshot_summary();
 
+    let mut success = aggregated.success();
+    let mut coverage_report = None;
+    if let Some(dir) = coverage {
+        let script = crate::config::find_config_loader()?.with_file_name("coverage.cjs");
+        let output = tokio::process::Command::from(crate::node_command())
+            .arg(script)
+            .arg(dir.path())
+            .current_dir(&config.root_dir)
+            .output()
+            .await
+            .context("Failed to generate coverage reports")?;
+        success &= output.status.success();
+        coverage_report = Some(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
     Ok(RunResponse {
-        success: aggregated.success(),
+        success,
+        coverage_report,
         num_passed_suites: aggregated.num_passed_suites,
         num_failed_suites: aggregated.num_failed_suites,
         num_passed_tests: aggregated.num_passed_tests,
@@ -1357,13 +1420,17 @@ impl AggregatedResults {
 
     /// Add a transform error as a failed test result
     fn add_transform_error(&mut self, path: PathBuf, error_msg: String) {
+        self.add_suite_error(path, "transform", error_msg);
+    }
+
+    fn add_suite_error(&mut self, path: PathBuf, stage: &str, error_msg: String) {
         self.num_failed_suites += 1;
         self.test_results.push(ProtoTestFileResult {
             path: path.to_string_lossy().to_string(),
             passed: false,
             duration_ms: 0,
             tests: vec![ProtoTestResult {
-                name: "transform".to_string(),
+                name: stage.to_string(),
                 status: TestStatus::Failed,
                 duration_ms: 0,
                 error: Some(ProtoTestError {
@@ -1718,13 +1785,29 @@ mod tests {
     }
 
     #[test]
-    fn test_cleanup_stale_sockets_nonexistent_dir() {
-        // Test cleanup doesn't panic on non-existent directory
-        // This tests the edge case where /tmp might not exist (unlikely but possible)
-        let result = std::panic::catch_unwind(|| {
-            cleanup_stale_sockets();
-        });
-        assert!(result.is_ok());
+    fn shards_are_balanced_disjoint_and_independent_of_checkout_path() {
+        let partition = |base: &str, index| {
+            let root = Path::new(base);
+            let mut files: Vec<_> = (0..17)
+                .map(|i| root.join(format!("case-{i}.test.ts")))
+                .collect();
+            shard_files(&mut files, root, index, 4).unwrap();
+            files
+                .into_iter()
+                .map(|p| p.file_name().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut seen = std::collections::HashSet::new();
+        for index in 1..=4 {
+            let names = partition("first", index);
+            assert_eq!(names, partition("different", index));
+            assert!((4..=5).contains(&names.len()));
+            for name in names {
+                assert!(seen.insert(name));
+            }
+        }
+        assert_eq!(seen.len(), 17);
+        assert!(shard_files(&mut vec![], Path::new("."), 0, 3).is_err());
     }
 
     #[test]

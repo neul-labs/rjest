@@ -19,7 +19,10 @@ impl FileWatcher {
         let (tx, rx) = channel();
 
         let watcher = RecommendedWatcher::new(
-            move |res| {
+            move |res: Result<Event, notify::Error>| {
+                if matches!(&res, Ok(e) if matches!(e.kind, notify::EventKind::Access(_))) {
+                    return;
+                }
                 let _ = tx.send(res);
             },
             Config::default().with_poll_interval(Duration::from_millis(500)),
@@ -134,73 +137,21 @@ impl FileWatcher {
 }
 
 fn is_source_file(path: &Path) -> bool {
+    if path.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some("node_modules" | ".git" | ".rjest")
+        )
+    }) {
+        return false;
+    }
     if let Some(ext) = path.extension() {
         let ext = ext.to_string_lossy();
         matches!(
             ext.as_ref(),
-            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "json"
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "json" | "md"
         )
     } else {
         false
     }
-}
-
-/// Determine which test files need to be re-run based on changed files
-pub fn get_affected_tests(changed_files: &[PathBuf], all_test_files: &[PathBuf]) -> Vec<PathBuf> {
-    let mut affected = HashSet::new();
-
-    for changed in changed_files {
-        let changed_stem = changed.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-
-        // If it's a test file itself, add it
-        if is_test_file(changed) {
-            affected.insert(changed.clone());
-            continue;
-        }
-
-        // Find test files that might test this source file
-        for test_file in all_test_files {
-            let test_stem = test_file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-
-            // Remove .test or .spec suffix
-            let base_name = test_stem
-                .trim_end_matches(".test")
-                .trim_end_matches(".spec");
-
-            // Check if test file matches the changed source file
-            if base_name == changed_stem {
-                affected.insert(test_file.clone());
-            }
-
-            // Check if they're in the same directory or related directories
-            if let (Some(changed_parent), Some(test_parent)) =
-                (changed.parent(), test_file.parent())
-            {
-                // Same directory
-                if changed_parent == test_parent {
-                    affected.insert(test_file.clone());
-                }
-
-                // Test in __tests__ subdirectory
-                if test_parent.ends_with("__tests__")
-                    && test_parent.parent() == Some(changed_parent)
-                    && base_name == changed_stem
-                {
-                    affected.insert(test_file.clone());
-                }
-            }
-        }
-    }
-
-    // If no specific tests found, run all tests
-    if affected.is_empty() && !changed_files.is_empty() {
-        return all_test_files.to_vec();
-    }
-
-    affected.into_iter().collect()
-}
-
-fn is_test_file(path: &Path) -> bool {
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    name.contains(".test.") || name.contains(".spec.") || name.contains("__tests__")
 }

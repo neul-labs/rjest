@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 /// Uses UID only (not PID) so both CLI and daemon use the same path.
 /// The daemon cleans up any stale socket on startup.
 pub fn socket_path() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("RJEST_SOCKET") {
+        return path.into();
+    }
     #[cfg(unix)]
     {
         let uid = unsafe { libc::getuid() };
@@ -105,8 +108,20 @@ pub struct RunRequest {
 pub struct RunFlags {
     /// Run tests serially in a single worker
     pub run_in_band: bool,
+    #[serde(default)]
+    pub run_tests_by_path: bool,
+    #[serde(default)]
+    pub test_path_ignore_patterns: Vec<String>,
     /// Watch mode - re-run on file changes
     pub watch: bool,
+    #[serde(default)]
+    pub watch_all: bool,
+    #[serde(default)]
+    pub ci: bool,
+    #[serde(default)]
+    pub shard: Option<(usize, usize)>,
+    #[serde(default)]
+    pub test_path_patterns: Vec<String>,
     /// Stop scheduling new test files once this many test suites have failed
     /// (`--bail` is 1, `--bail=N` is N, 0 turns bailing off). `None` means the
     /// flag was not given, so the `bail` value from the Jest config applies.
@@ -213,6 +228,8 @@ pub struct RunResponse {
     /// Number of test files that were not run because the run stopped early
     #[serde(default)]
     pub num_not_run_suites: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_report: Option<String>,
 }
 
 /// Results for a single test file

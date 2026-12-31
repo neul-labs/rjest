@@ -6,6 +6,9 @@ use crate::args::Args;
 
 /// Render test results to stdout
 pub fn render(response: &RunResponse, args: &Args) -> Result<()> {
+    if let Some(text) = &response.coverage_report {
+        eprint!("{text}");
+    }
     if args.json || args.machine {
         render_json(response)?;
     } else {
@@ -277,6 +280,7 @@ mod tests {
             test_results: vec![],
             snapshot_summary: None,
             bailed,
+            coverage_report: None,
             num_not_run_suites: not_run,
         }
     }

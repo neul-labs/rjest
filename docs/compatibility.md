@@ -30,7 +30,7 @@
 - **Module system:** Both CommonJS and ESM modules run inside persistent Node workers to preserve Jest semantics around hoisting, mocks, and globals.
 - **Mocking:** Manual `jest.mock`, `jest.spyOn`, and fake timers behave the same because the workers preload Jest-compatible runtime libraries. Advanced automocking is a roadmap item; until then, the CLI warns if a project enables strict automocking modes.
 - **Snapshots:** Snapshot files are read and written in the standard Jest format. Tools like `jest -u` continue to behave the same because `rjest` implements the same update flow via the daemon.
-- **Coverage:** The daemon does not collect coverage yet. Use `--coverage --fallback-to-jest` to collect it with Jest.
+- The [native worker](../crates/rjest-runtime/NATIVE.md) supports Istanbul coverage for a single Node project, including uncovered files and thresholds. The legacy worker requires `--fallback-to-jest` for coverage.
 
 ## Fallback workflow
 
@@ -45,7 +45,10 @@
 | `<pattern>` | 1 | **Done** | File patterns to filter test files |
 | `--runInBand`, `-i` | 1 | **Done** | Run tests serially |
 | `--watch` | 1 | **Done** | Re-run on file changes |
-| `--watchAll` | 1 | Planned | Re-run all tests on changes |
+| `--watchAll` | 1 | **Done** | Rerun the selected suite on changes |
+| `--ci` | 1 | **Done** | Set CI mode for config and native tests, reject interactive watch |
+| `--shard=i/n` | 1 | **Done** | Stable partition of filtered files within one project |
+| `--testPathPatterns` | 1 | **Done** | Repeatable path inclusion regex |
 | `--bail[=<n>]`, `-b` | 1 | **Done** | Stop scheduling test files after `n` failed suites (default 1); falls back to `bail` from the config |
 | `--maxWorkers`, `-w` | 1 | **Done** | Number of worker processes |
 | `--json` | 1 | **Done** | Output results as JSON |
@@ -55,7 +58,7 @@
 | `--testNamePattern`, `-t` | 2 | **Done** | Filter by test name regex |
 | `--onlyChanged`, `-o` | 3 | **Done** | Run tests affected by Git changes |
 | `--findRelatedTests` | 3 | **Done** | Follow local imports and literal requires transitively |
-| `--coverage` | 4 | Planned | Collect coverage |
+| `--coverage` | 4 | Native | Istanbul instrumentation and reports |
 | `-u`, `--updateSnapshot` | 4 | **Done** | Update snapshots |
 | `--env` | 4 | Planned | Test environment |
 | `--reporters` | 4 | Planned | Custom reporters |
@@ -77,7 +80,9 @@
 | `projects` | 2 | Planned | Multi-project support |
 | `testEnvironment` | 4 | Partial | `node` only; `jsdom` planned |
 | `snapshotSerializers` | 4 | Planned | Custom serializers |
-| `coverageReporters` | 4 | Planned | Output formats |
+| `coverageReporters` | 4 | Native | Istanbul reporter names and options |
+| `collectCoverageFrom` | 4 | Native | Include unmatched source files with zero hits |
+| `coverageThreshold` | 4 | Native | Global, path and glob limits |
 | `automock` | — | Fallback | Auto-mocking deferred |
 | `resolver` | — | Fallback | Custom resolvers |
 

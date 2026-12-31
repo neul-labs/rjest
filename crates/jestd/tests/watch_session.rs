@@ -6,6 +6,8 @@
 //! - Incremental test runs work correctly
 //! - Sessions can be stopped
 
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;

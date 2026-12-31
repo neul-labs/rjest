@@ -18,6 +18,14 @@ pub struct Args {
     #[arg(short = 'i', long = "runInBand")]
     pub run_in_band: bool,
 
+    /// Validate explicit paths without walking the project
+    #[arg(long = "runTestsByPath")]
+    pub run_tests_by_path: bool,
+
+    /// Skip test paths matching this regular expression
+    #[arg(long = "testPathIgnorePatterns")]
+    pub test_path_ignore_patterns: Vec<String>,
+
     /// Watch files for changes and rerun related tests
     #[arg(long)]
     pub watch: bool,
@@ -52,7 +60,7 @@ pub struct Args {
     pub verbose: bool,
 
     /// Specifies the maximum number of workers
-    #[arg(short = 'w', long = "maxWorkers")]
+    #[arg(short = 'w', long = "maxWorkers", value_parser = clap::value_parser!(u32).range(1..))]
     pub max_workers: Option<u32>,
 
     /// Path to Jest configuration file
@@ -71,7 +79,19 @@ pub struct Args {
     #[arg(short = 'u', long = "updateSnapshot")]
     pub update_snapshots: bool,
 
-    /// Collect coverage with --fallback-to-jest (unsupported by the rjest daemon)
+    /// Set CI mode in the worker and disable interactive watch
+    #[arg(long, conflicts_with_all = ["watch", "watch_all"])]
+    pub ci: bool,
+
+    /// Run one deterministic partition of the selected files (index/count)
+    #[arg(long, value_parser = parse_shard)]
+    pub shard: Option<(usize, usize)>,
+
+    /// Include paths matching any of these regular expressions
+    #[arg(long = "testPathPatterns", alias = "testPathPattern")]
+    pub test_path_patterns: Vec<String>,
+
+    /// Instrument local modules and write coverage reports
     #[arg(long)]
     pub coverage: bool,
 
@@ -128,7 +148,14 @@ impl Args {
     pub fn to_run_flags(&self) -> RunFlags {
         RunFlags {
             run_in_band: self.run_in_band,
+            run_tests_by_path: self.run_tests_by_path,
+            test_path_ignore_patterns: self.test_path_ignore_patterns.clone(),
             watch: self.watch || self.watch_all,
+            watch_all: self.watch_all,
+            ci: self.ci
+                || std::env::var("CI").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false")),
+            shard: self.shard,
+            test_path_patterns: self.test_path_patterns.clone(),
             bail: self.bail,
             json_output: self.json,
             machine_output: self.machine,
@@ -145,6 +172,17 @@ impl Args {
     }
 }
 
+fn parse_shard(value: &str) -> Result<(usize, usize), String> {
+    let invalid = "expected a shard index/count with 1 <= index <= count";
+    let (a, b) = value.split_once('/').ok_or(invalid)?;
+    let index = a.parse::<usize>().map_err(|_| invalid)?;
+    let count = b.parse::<usize>().map_err(|_| invalid)?;
+    if index == 0 || index > count {
+        return Err(invalid.into());
+    }
+    Ok((index, count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +192,18 @@ mod tests {
         let mut argv = vec!["jest"];
         argv.extend_from_slice(args);
         Args::try_parse_from(argv).unwrap()
+    }
+
+    #[test]
+    fn path_selection_flags_reach_daemon() {
+        let flags = parse(&[
+            "--runTestsByPath",
+            "--testPathIgnorePatterns=slow",
+            "math.test.ts",
+        ])
+        .to_run_flags();
+        assert!(flags.run_tests_by_path);
+        assert_eq!(flags.test_path_ignore_patterns, ["slow"]);
     }
 
     #[test]
