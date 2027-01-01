@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Daemon runs warn that `--coverage` is not supported instead of ignoring it silently ([#37](https://github.com/neul-labs/rjest/pull/37)).
 
 ### Fixed
+- Errors in `setupFiles` or `setupFilesAfterEnv` now fail the test file and identify the setup script.
 - `toMatchInlineSnapshot()` with no recorded snapshot now fails with an explanation instead of passing.
 - `--bail` and the config's `bail` are honoured by the daemon ([#27](https://github.com/neul-labs/rjest/pull/27)).
 - Configs that use `[transformer, options]` entries in `transform`, as ts-jest recommends, now load.

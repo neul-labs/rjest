@@ -1403,6 +1403,12 @@ function formatError(e) {
 let setupFilesRun = false;
 let setupFilesAfterEnvRun = false;
 
+function setupFileError(setupFile, cause) {
+  const error = new Error(`Setup file ${setupFile} failed: ${cause?.message ?? String(cause)}`);
+  if (cause?.stack) error.stack += `\nCaused by: ${cause.stack}`;
+  return error;
+}
+
 // Run setup files (before test framework)
 function runSetupFiles(config) {
   if (!config || !config.setup_files || setupFilesRun) return;
@@ -1411,7 +1417,7 @@ function runSetupFiles(config) {
     try {
       require(setupFile);
     } catch (e) {
-      console.error(`Error running setupFile ${setupFile}:`, e.message);
+      throw setupFileError(setupFile, e);
     }
   }
   setupFilesRun = true;
@@ -1435,7 +1441,7 @@ function runSetupFilesAfterEnv(config, context) {
       const script = new vm.Script(code, { filename: setupFile });
       script.runInContext(context);
     } catch (e) {
-      console.error(`Error running setupFilesAfterEnv ${setupFile}:`, e.message);
+      throw setupFileError(setupFile, e);
     }
   }
 }
@@ -1471,12 +1477,12 @@ async function runTestFile(request) {
   // Clear mocks
   global.__mocks__ = {};
 
-  // Run setupFiles (only once per worker)
-  runSetupFiles(config);
-
   const startTime = Date.now();
 
   try {
+    // Run setupFiles (only once per worker)
+    runSetupFiles(config);
+
     // Create a module context with Jest globals
     const context = {
       ...jestGlobals,
