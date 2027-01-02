@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `jest --help` points to the real project URL ([#12](https://github.com/neul-labs/rjest/pull/12)).
 - `RJEST_FALLBACK=0`, `RJEST_FALLBACK=false` and an empty value no longer force fallback to upstream Jest; only `1`, `true` and `yes` do.
 
+### Documentation
+- Aligned performance figures with `BENCHMARK.md` and clarified the warm daemon versus fresh Jest comparison and benchmark methodology ([#3](https://github.com/neul-labs/rjest/issues/3)).
+
 ## [0.1.3] - 2026-05-15
 
 ### Added

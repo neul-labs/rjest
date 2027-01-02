@@ -18,6 +18,23 @@ Benchmarks comparing rjest against upstream Jest on a TypeScript test suite.
 | Daemon memory | 17MB | — | — |
 | Total memory (daemon + workers) | 212MB | 108MB | +96% |
 
+## What the headline figures compare
+
+The summary and detailed figures predate the `benchmarks/run.sh` harness and were
+recorded on Linux 6.14.0-37-generic on 2026-01-03. CPU model, Node and Jest versions,
+and Jest's transform cache state were not recorded for these figures.
+
+"Warm run" means the rjest CLI with the daemon and workers already running. The
+Jest column is a fresh `jest` process per run. No Jest `--watch` re-run was measured:
+the ~95× headline compares a warm daemon with a fresh Jest start, not `jest --watch`.
+It uses the 150ms summary figure; the detailed warm runs average 100ms.
+
+The current harness ([`benchmarks/run.mjs`](benchmarks/run.mjs)) records Node, Jest
+and hyperfine versions, CPU model and logical core count. It times "Jest warm"
+(primed transform cache) and "Jest no cache" (`--no-cache`) separately, with one
+worker. It has no `jest --watch` comparison yet; adding one and regenerating these
+tables from a harness run remain open in [#3](https://github.com/neul-labs/rjest/issues/3).
+
 ## Detailed Results
 
 ### Timing
@@ -66,7 +83,7 @@ Jest:
 
 ### Speed
 
-- **95× faster** on warm runs (~150ms vs ~14,200ms)
+- **95× faster** on warm runs than a fresh Jest run (~150ms vs ~14,200ms)
 - Cold starts are now faster than Jest (9.2s vs 14.2s)
 - Warm runs complete in **under 200 milliseconds** for 136 tests
 
