@@ -70,8 +70,8 @@
 | `testRegex` | 1 | **Done** | Regex for test files |
 | `roots` | 1 | **Done** | Directories to search |
 | `transform` | 1 | **Done** | SWC; custom triggers fallback |
-| `setupFiles` | 2 | **Done** | Pre-framework scripts |
-| `setupFilesAfterEnv` | 2 | **Done** | Post-framework scripts |
+| `setupFiles` | 2 | **Done** | Pre-framework scripts. A setup error fails the file before tests run. |
+| `setupFilesAfterEnv` | 2 | **Done** | Post-framework scripts. A setup error fails the file before tests run. |
 | `moduleNameMapper` | 2 | **Done** | Path aliases |
 | `moduleDirectories` | 2 | Planned | Module search directories |
 | `projects` | 2 | Planned | Multi-project support |
